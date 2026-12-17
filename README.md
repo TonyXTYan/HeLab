@@ -64,6 +64,22 @@ here are some more random badges because they look cool
 
 ---
 
+> [!IMPORTANT]
+> **HeLab has moved (2026-12-16).** Development, issues, pull requests and releases now happen in four
+> standalone repositories. This repository and its branches stay as they are, for reproducing older results;
+> don't start new work here.
+>
+> | Repository | What | Python its CI runs | Install, from its root, after creating the venv |
+> |---|---|---|---|
+> | [HeLabCore](https://github.com/TonyXTYan/HeLabCore) | the HeLab app (was this repository's `helab/`) | 3.13 (3.11 to 3.14 once its open PRs merge) | `uv pip install -p venv -r requirements.lock -e .` |
+> | [PiLabCam](https://github.com/TonyXTYan/PiLabCam) | the rack camera watcher (was `side_projects/labcam`) | 3.12 | `uv pip install -p .venv -e '.[test]'` |
+> | [WavemeterLaserLock](https://github.com/TonyXTYan/WavemeterLaserLock) | the wavemeter laser lock (from this repository's history) | 3.13 | `uv pip install -p .venv -e '.[test]'` |
+> | [SRS-RGA-Visualiser](https://github.com/TonyXTYan/SRS-RGA-Visualiser) | the RGA visualiser (was `side_projects/rga_visualiser`) | 3.12 | `uv pip install -p .venv -e '.[test]'` |
+>
+> For development, clone each one you need as a sibling folder on its `main`, each with its own environment,
+> and follow its README. On headless Linux, run Qt tests with `QT_QPA_PLATFORM=offscreen`. The setup below is
+> this repository's, kept for older checkouts.
+
 For 'downstairs' and 'upstairs' lab deployment (most stable version) use: https://github.com/HeBECANU/HeLab
 
 Development repo: (all sorts of bugs and features) see: https://github.com/TonyXTYan/HeLab 
