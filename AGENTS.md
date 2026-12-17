@@ -4,8 +4,12 @@ HeLab (Helium Experiment Lab Analysis Board) is a PyQt6 desktop app for real-tim
 the ANU Helium BEC lab's delay-line-detector data. It browses the lab's data folders, loads and
 caches TXY files, follows new shots live and runs pluggable analysis scripts as interactive plots.
 
-`TonyXTYan/HeLab` (this repo) is where HeLab is developed and released; `HeBECANU/HeLab` is the
-lab's stable copy.
+**Moved (2026-12-16).** HeLab is now developed and released in standalone repositories:
+`TonyXTYan/HeLabCore` (the app), `TonyXTYan/PiLabCam`, `TonyXTYan/WavemeterLaserLock` and
+`TonyXTYan/SRS-RGA-Visualiser`. Start new work, issues and PRs there, each checkout on its own
+`main` with its own environment (see the README's notice). This repo (`TonyXTYan/HeLab`) and its
+branches are kept for reproducing older results; `HeBECANU/HeLab` is the lab's stable copy of it.
+The rules below describe this repo as it was.
 
 **This file holds the rules every task follows, plus a map.** The detail of each area is in
 [`.ai/architecture/`](.ai/architecture/README.md). Keep this file under 30 KB: Codex reads only
