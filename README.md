@@ -1,11 +1,25 @@
 # HeLab: the lab pack
 
 This repository holds the ANU Helium BEC lab's **configuration and memory** for HeLab, and no
-application code. The app itself, its tests and all of its CI live in
-[TonyXTYan/HeLabCore](https://github.com/TonyXTYan/HeLabCore). A lab PC installs a tagged
-HeLabCore release from GitHub (not PyPI) and keeps this repository beside it.
+application code. A lab PC installs HeLabCore from a pinned Git tag (not PyPI) and keeps
+this repository beside it.
 
 Pinned app release: **HeLabCore v0.0.9a1** (see `requirements.txt`).
+
+## Where development happens
+
+Use the current repositories below for new application issues and pull requests. Older HeLab
+branches are useful for reproducing past work, not for developing the current apps. In a fresh
+local or cloud workspace, clone the app you are changing beside this lab pack and use a separate
+virtual environment in each app checkout.
+
+| Project | Maintained repository |
+|---|---|
+| Analysis board, converter, app tests and installers | [HeLabCore](https://github.com/TonyXTYan/HeLabCore) |
+| Lab camera and instrument display | [PiLabCam](https://github.com/TonyXTYan/PiLabCam) |
+| Wavemeter and laser lock | [WavemeterLaserLock](https://github.com/TonyXTYan/WavemeterLaserLock) |
+
+Use each app's own setup instructions rather than installing into the lab pack's environment.
 
 ## What is here
 
@@ -37,8 +51,9 @@ uv pip install -r requirements.txt -c https://raw.githubusercontent.com/TonyXTYa
 ```
 
 The `-c` constraint installs the dependency versions HeLabCore's CI tested for that tag; leave it
-out to take the newest versions the app allows. Plain pip works the same way
-(`python -m venv .venv`, then `pip install -r requirements.txt -c <lock URL>`).
+out to take the newest versions the app allows. Plain pip works the same way: create `.venv` with Python 3.13, then run `.venv/bin/python -m pip
+install -r requirements.txt -c <lock URL>` (use `.venv\Scripts\python.exe` on Windows).
+Using the environment's Python explicitly avoids installing into the system interpreter.
 
 Run HeLab on the PC itself, not over SSH: an elevated session poisons its cache settings.
 
@@ -72,5 +87,11 @@ Don't commit `tests_sample_data/` to HeLabCore: it is real lab data.
 
 ## Working here
 
-Code changes, issues and PRs go to HeLabCore. This repository changes only for the pin, the lab's
-notes and the agents' memory. See [AGENTS.md](AGENTS.md).
+This repository changes for the pin, lab-specific notes, and agent memory. See [AGENTS.md](AGENTS.md).
+The **Validate lab pack** workflow checks the pin, JSON and links; it does not build the apps.
+You can run the same check locally with `python tools/validate_pack.py --online`.
+
+GitHub's CodeQL default setup is separate from this workflow. If it still tries to scan Rust
+here after the split, a repository admin can [edit its language selection](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/manage-your-configuration/edit-default-setup):
+deselect Rust in **this** repository and keep Python and GitHub Actions enabled. Leave the Rust
+analysis in HeLabCore unchanged.
