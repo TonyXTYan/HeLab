@@ -14,6 +14,22 @@ How to use it:
 
 ## App
 
+- [ ] **HeLab froze overnight on the TDC PC (2026-11-09, 00:47, Live idle, the PC unattended) until force
+  quit**: `GUI stalled for 5.68s` was the log's last line, with no repeat 30 s later and no stacks in
+  `console-19092.txt` (last written 2026-11-06). Most likely (inferred, not reproduced) the watchdog's
+  `faulthandler` dump went into the console tee's pipe while its pump was stuck writing to the PowerShell
+  console (why, with nobody at the PC, is unknown); the pipe full, the dump waited holding the GIL and every
+  thread stopped. Fixed so it can't recur (stacks to the log through a regular file; the tee never waits
+  on its terminal), but **the first 5.68 s's cause is unknown**: the next stall's stacks will be in the log.
+  The GUI threads audit (block 73, merged `0930096`; GT-23) lists candidates: the mount table read every 10 s while a
+  raw-only share folder is shown (GT-7 (b), A73.2); a held console-file write (GT-3, fixed: the tee writes its
+  file from a thread, and the watchdog's lines reach the log within 1 s); `low_hits_threshold` (A73.4); a display
+  or monitor power change re-laying-out every window (speculative). M73.3 checks the next one.
+  The same logs showed Python's own console output (the log at DEBUG) lost on a Windows console once the tee
+  started (fixed with it), and a false stall dump at every start (the watchdog armed before the event loop ran;
+  fixed: 60 s before its first beat). Earlier stalls there (2026-11-06, 2.6 s and 3.5 s) came as Live loaded a
+  new shot, the GUI thread in `explorer_live.low_hits_threshold` (a settings read every 80 ms animation tick).
+
 - [ ] **The RAM budget box clips its text** (Settings → Cache): Qt's `QAbstractSpinBox.sizeHint`
   measures at most 18 characters, and "16.0 GiB (1/8 of 128 GiB)" is 25 (it was 23 as "17.2 GB (1/8
   of 137 GB)", clipped too; widths 131 and 135 px offscreen). A `sizeHint` override on
@@ -119,10 +135,24 @@ How to use it:
     when the click landed before the menu opened; cause still unknown (perhaps a click that quit
     nothing, after which the runner started a second HeLab). Since Smoke ready (`4ad8ac5`) a HeLab
     whose windows have closed ends within 1 s (`quit_watch`), and the quit window shows what quitting
-    waits for; a click that quits nothing isn't covered.
+    waits for; a click that quits nothing isn't covered. The quit watch could itself wait on logging's lock
+    before its exit: fixed in `531d35e` (GT-2, merged `0930096`: it logs from a thread, at most 1 s, and
+    `crash_file.exit_after` ends a hung teardown).
   - Saving an arrangement preset kept plot 19's unsaved Log Y. Possibly intended; Tony to judge.
 
 ## Tests and CI
+
+- [ ] **`test_crash_file.py::test_a_held_up_file_write_never_holds_a_log_line`** reran once (macOS CI
+  43134544536, Tests (2/3), `agent/live-stall`; that branch doesn't touch the tee): `assert 1572 == 2000`
+  lines in `console-held.txt` (line 392). The child waits for the tee's queue to empty, then 0.2 s, then
+  `stop()`, which waits only 2 s for the file's writer: an empty queue doesn't mean the last chunks are written.
+  Fix candidate: wait for the writer to finish (a flushed count or a join), not `qsize()`. Added by GT-3 (block 73).
+- [ ] **`tests/test_basic_plots_v2_hist2d.py` prints "RuntimeError: wrapped C/C++ object of type FigureCanvasQTAgg
+  has been deleted"** (2026-11-09, macOS, local; the tests pass, no RERUN). Matplotlib's queued `_draw_idle`
+  fires after qtbot deleted a `MatplotlibPane` that `update` had just redrawn
+  (`test_every_library_draws_and_updates_in_place`'s Matplotlib cases). It predates the XY, XT, YT merge (the
+  three-plot version prints it too). Likely fix: cancel the canvas's pending idle draw when the pane closes, or
+  process events before the test ends.
 
 - [ ] **The PR-only compatibility jobs (Python 3.11, 3.12, 3.14) fail** (soft; HeLab requires 3.13). PR #11's CI
   41648018025 (`f0bb9f9`), as on v0.0.7's PR (41104589243): 3.14's every job fails installing pygame (no 3.14
@@ -130,18 +160,34 @@ How to use it:
   (77), `test_typing` (33), `test_store_v3_question` (15). New since v0.0.7: 3.11's Converter backends fail 3
   (`test_convert_helab`'s cache-move and WAL tests). Not looked into; the required 3.13 jobs were green with no
   RERUN.
-- [x] `test_script_probe.py::test_without_the_offscreen_plugin_the_probe_runs_without_an_application` reran once
-  on Ubuntu, Ground CI 41640562938 (Tests 2/3, job 125932836198, `72ab47a`, the Follow-ups landing): it expected the
-  probe to crash, but the folder read "didn't load: its import didn't finish within 2 s", so under CI load the probe
-  hadn't started within the test's 2 s limit; passed on rerun. Being fixed on the Follow-ups floor (a limit the
-  probe's start-up can't race). Fixed: `1920a67` (the tests wait 60 s; only rounds meant to hang get 2 s).
 - [ ] `test_quit_confirms.py::test_quitting_with_nothing_to_save_closes_within_a_second` reran once on Windows,
   Ground CI 41578243240 (Tests 2/3, job 125726739543, `dcc02d8`, 2026-11-03): `assert (673.46 - 672.26) < 1.0`,
   quitting took 1.2 s; passed on rerun. The first Ground run with store-v4 on by default (the switch-on landed
   `92f9d1a`); "Disk cache inventory: Cancelled" was logged just after. Unchecked whether store-v4's quit path
   (the inventory, `raw_fill`) adds the time or the runner was busy. Again on Windows, Ground CI 41597667363
   (Tests 2/3, job 125788785096, `413b2a0`, 2026-11-03): reran twice, `assert (674.56 - 671.49) < 1.0`, quitting
-  took 3.07 s; passed on the second rerun.
+  took 3.07 s; passed on the second rerun. Again on Windows, Ground CI 41750756742 (Tests 2/3, job 126315040588,
+  `25f3ae6`, dev/v0.0.9's first run, 2026-11-04): `assert (911.83 - 910.77) < 1.0`, quitting took 1.06 s;
+  passed on rerun. Again on Windows, `agent/quick-fixes-10` CI 41762330085 (Tests 2/3, job 126352703916, `feb9985`,
+  2026-11-04): `assert (692.18 - 691.02) < 1.0`, quitting took 1.15 s; passed on rerun. All four on Windows Tests
+  2/3 since store-v4 went on.
+  Again on Windows: Ground CI 42031225750 (Tests 2/3, job 127257995304, `90d8d9b`, 2026-11-06), passed on rerun.
+- [ ] `test_quit_confirms.py::test_the_watch_ends_a_process_left_running_with_its_exit_code` reran once on Windows,
+  Ground CI 42621021439 (Tests 2/3, job 129172975176, `0de469b`, 2026-11-09): `assert [] == [3]` at line 37, the
+  quit watch (`quit_watch.exit_soon`, grace 0.05 s) hadn't called its exit within the test's 5 s `join`; passed on
+  rerun. First sighting. The bug review of `f844c0f..0de469b` (RV-7) found it slow, not blocked: the worker's
+  own thread dump shows the watch inside `still_running()`'s `traceback.format_stack` (its "still running"
+  warning came 8 s after the test started), and no console-tee thread alive; conftest turns the tee off in test
+  processes, and the tests that start one do it in child processes. Fixed in `bfe4009` (`join(30)`; merged
+  `fc58b51`): close once a few Windows CI runs pass without it.
+- [ ] `test_updates_updater.py::test_a_moved_tag_is_refused` passed the 100 s `faulthandler_timeout` in a local full
+  run on Ground (`fc58b51`, `-n 12`, 2026-11-10): "Timeout (0:01:40)!" with the test in `subprocess`'s
+  `_execute_child`, starting `git` (`_git`, line 79, from `detach_at_tag`); it then passed, no RERUN. A `git` start
+  that took over 100 s under load; first sighting, cause unchecked.
+- [ ] `test_updates_launch.py::test_a_helab_the_updater_started_shows_that_updates_outcome_on_this_start` reran once
+  on Windows, `review/v0.0.9-0de469b` CI 42757504516 (Tests 3/3, job 129635247309, `58abfdb`, 2026-11-10):
+  `waitUntil timed out in 15000 milliseconds` at line 234 (the "updated to …" notice); passed on rerun. First
+  sighting; that branch doesn't touch App updates. Cause unchecked.
 - [ ] `test_presets_window.py::test_a_live_off_preset_turns_live_off_in_a_real_tab` reran once on Ubuntu, Ground
   CI 41597667363 (Tests 3/3, job 125788785411, `413b2a0`, 2026-11-03): `waitUntil timed out in 30000 milliseconds`;
   passed on rerun. That job ran runner image ubuntu-26.04 20261021.618. Cause unchecked.
@@ -162,6 +208,11 @@ How to use it:
   on Ubuntu CI 41622979011 (Converter backends, `agent/followups` `fdd895c`, "rerun reasons": `AssertionError:
   assert -2 == 0` from `wait(20)`), passed on rerun; that branch changed only `--output`'s parsing. Next
   step: put the watcher's stderr in the assertion message.
+  Again on Ubuntu CI, `agent/folder-info` 41998150471 (Tests 3/3, job 127146449450, `4dd31db`, 2026-11-05), passed on
+  rerun.
+  Again on Ubuntu: Ground CI 42031225750 (Tests 3/3, job 127257995388, `90d8d9b`).
+  Again on macOS: Ground CI 42486811905 (Converter backends, job 128750416374, `61f5832`, 2026-11-08), `assert -2 ==
+  0` from `wait(20)`; passed on rerun.
 - [ ] `test_live_plots.py::test_each_plot_keeps_its_scripts_minimum_size[Scatter3D]` reran once on
   Windows CI (run 40808815122, `agent/txy-followups` `ec1338a`, group 1/2), no reason in the log (a
   worker crash?); passed on retry. Also a macOS local worker crash (gw2, `agent/txy-index` `0f69731`,
@@ -186,15 +237,11 @@ How to use it:
   `test_accessible_names` deaths are not the empty-argument cause: no such fixture ran on those workers before
   them (Quick Fixes 9), so the SIGTRAP stays open. (The `[values2-Plotly-TxyHistograms]` abort once listed here
   was that cause: Fixed below.)
-- [ ] `test_accessible_names.py::test_every_script_and_each_library`: "Controls without an accessible
-  name: Basic plots v1 › Plot T, X, Y histograms: QTabBar < QMainWindow < QSplitter < HelabMainWindow: no
-  ID", Windows CI 41086378298 (Tests 1/2, job 124168617741, gw0, `dev/v0.0.7` `9de3e19`, 2026-10-31);
-  passed on rerun. Not a worker crash: likely a dock tab bar Qt makes when docks tabify, walked before
-  `identify` names it. Again: `agent/caching-v2` CI 41465454700 (`ee4df2b`, Windows Tests 1/2, job
-  125345114056), passed on retry. **Cause** (Vault, 2026-11-03, from that log): a plot dock area's tab bar gets
-  its ID in `PlotWorkspace.fit` (`dock.py`, `identify_tabs`), which a debounced timer (`_fit_soon`) runs, and the
-  walk ran before the timer fired ("GUI stalled for 2.30s" in that test the same second). `dock.py` is
-  unchanged since 0.0.7a1. Fix: name the tab bar when docks tabify, or let the walk run pending fits first.
+- [ ] `test_raw_fill.py::test_files_not_settled_wait_and_a_fill_yields` reran once on Windows, Ground CI 42765698387
+  (Tests 1/3, job 129661620867, `70df9e6`, 2026-11-10): `assert (4, 0) == (3, 1)` at line 118, the shot written
+  with the current time saved instead of waiting; passed on rerun. First sighting. Likely the runner: the test
+  writes `d4.txt` with `mtime=time.time()` and expects it unsettled under a 5 s settle time, so a fill that
+  starts over 5 s later finds it settled. Unchecked; a fix would date it in the future or patch the clock.
 - [ ] `test_gui_responsiveness.py::test_timeout_retry_releases_dead_helper_slot_while_artifact_reader_is_blocked[2]`:
   `waitUntil timed out in 3000 milliseconds` at line 292 (the `finally`'s wait for the killed fake
   helpers to exit after `service.shutdown()`), on Windows CI run 40803552596 (`agent/txy-ship`) and
@@ -222,6 +269,8 @@ How to use it:
   hook. Fix: patch the name the code under test calls (`data_roots`' or `infra`'s), or `gc.collect()`
   before patching. The collected object may have been one of the tests' leaked connections (fixed,
   `46f481f`, below); the patch-the-name fix still stands.
+  Again on macOS: `agent/app-updates` CI 42026547431 (Tests 1/3, job 127242189697, `235859d`, 2026-11-05), setup and
+  teardown, "visited a source folder" from its process-wide `os.lstat` patch; passed on rerun.
 - [ ] `test_folder_cache.py::test_scan_reports_cached_children_without_loading_or_probing_them`: reran
   once on Windows CI 40894080358 (job 123518429856, `agent/txy-index` `1b71c37`): `assert scanned ==
   [str(root)]` at line 1155, with a `helab_io_…` temp folder first. Its process-wide `os.scandir` patch
@@ -243,8 +292,12 @@ How to use it:
   once on macOS CI (run 40790093719, `agent/quick-fixes-5` `ed0635c`, job 123172940859, 2026-10-29);
   passed on its rerun. Again: gw2 on Ground CI 41161254527 (Windows Tests 2/2, job 124419124616,
   `f128623`; "node down: Not properly terminated", a stack at line 449), passed on gw4. Again: gw3 on
-  `agent/caching-v2` CI 41386150963 (`df17761`, Ubuntu Tests 2/2, job 125087377900), passed on retry. A
-  crash, not an assertion (a native fault in a GUI test?); cause unknown.
+  `agent/caching-v2` CI 41386150963 (`df17761`, Ubuntu Tests 2/2, job 125087377900), passed on retry. Again on
+  `agent/activity-window` CI 41810647028 (`de386d2`, macOS Tests 1/3, job 126508807739), passed on retry; its
+  faulthandler stack shows a likely cause: `ManualMarkerDialog._result`'s modal `QMessageBox.warning`
+  (`DataRootDialogs.py:235`), shown for the cancelled marker save during the test's `service.shutdown()`. Fix
+  proposed by the Activity Window floor: close the dialog before the shutdown in the test, or show the warning
+  without a modal loop (`open()`), as the converter's questions do.
 - [ ] `test_test_isolation.py::test_pytest_imports_the_checkout_it_runs_in_before_any_other`: a
   collection error in pathlib `lstat` on Windows CI (run 40754482305, `agent/txy-packaging` `7d2bff9`),
   passed on retry. Again on Windows Tests (2/2): `agent/byte-units` CI 40989130996 (job
@@ -253,7 +306,9 @@ How to use it:
   125055805809) and CI 41379212072 (`6b0f998`, job 125066159186); `agent/v4-switch-on` CI 41490797588
   (`d3b4931`, 2026-11-03); `agent/txy-priority` CI 41587970080 (Windows Tests 1/3, job 125757887948,
   `bf3fb85`, 2026-11-03); Ground CI 41660788301 (Windows Tests 1/3, job 126003261482, `3ab75b2`,
-  2026-11-03).
+  2026-11-03); Ground CI 41752079691 (Windows Tests 1/3, job 126319407975, `ec308ac`, 2026-11-04).
+  Again: Ground CI 42581846388 (Windows Tests 1/3, job 129042255589, `5570c94`, 2026-11-09), the same collection
+  error in pathlib `lstat`.
 - [ ] `test_io_lanes.py::test_tab_switch_moves_work_to_background_and_requeued_load_reuses_ram_shots`:
   `KeyError: 'memory'` at line 262 (the requeued load's payload had no RAM shots), macOS Tests (3/3) on
   Ground CI 41660788301 (job 126003261256, `3ab75b2`, 2026-11-03); passed on rerun. Likely cause, not
@@ -262,6 +317,11 @@ How to use it:
   tick until `service.messages` is empty.
 - [ ] `test_gui_responsiveness.py::test_stalled_process_keeps_heartbeat_and_shutdown_responsive`:
   `assert 0.2199… < 0.2` (line 228) on macOS CI (run 40764414177), passed on retry.
+- [ ] `test_gui_responsiveness.py::test_real_helper_loads_data_and_refresh_replaces_changed_data`: Windows CI
+  41758844145 (`agent/quick-fixes-10` `be2f0e5`, Tests 3/3, job 126341477058, 2026-11-04), one RERUN, passed on
+  rerun. The `waitUntil` (15 s) at line 788 timed out once, with real helper processes. That job took 12 min 43 s;
+  the other Windows groups took about 7–10 min, so a slow runner is likely. The branch didn't touch the test's
+  path. Cause not yet found.
 - [ ] Tests that `chdir` while helpers can start: a helper inherits the working folder, which its
   `helab.utils.constants` lists as a developer's data folder (`DEV_POTENTIAL_DATA_PATHS`), so the source
   guard refuses it outside the temp folder and the checkout. `test_window_icon_is_found_from_any_launch_folder`
@@ -357,14 +417,49 @@ How to use it:
   before `e8a28a1`); passed on retry and 5 of 5 alone. Cause not looked into. Again on Windows CI, same line:
   `agent/docs-a54-1` 41587185042 (Tests 2/3, job 125755380835, `9631294`) and Ground 41595342227 (`dc86412`),
   both passed on rerun (2026-11-03).
+  Again on Windows CI, `agent/folder-info` 42001112700 (Tests 2/3, job 127156351562, `9da2bee`, 2026-11-05),
+  line 125.
+- [ ] `test_live_convert.py::test_a_conversion_refused_offline_stops_auto_convert_and_says_so` (both cases): macOS CI
+  on `agent/quick-fixes-10`, 41758844145 (`be2f0e5`, Tests 1/3, job 126341476955, `[as it comes]`) and 41770471113 (`1ab4864`, Tests 2/3,
+  job 126378820117, `[a Live check comes due while offline]`), one RERUN each, passed on rerun. The `waitUntil` (5 s)
+  at line 626, for the conversion's "not while working offline" error after `_convert_tick` while offline, timed
+  out. It predates the branch: it reproduced once on the base `bd349ec` under overload (1 of 15 passes, `-n 4`
+  against 32 CPU burners on 16 cores, `--reruns 0`), and the code path (`_convert_tick` → `FolderCache.convert` →
+  `submit` → IOService's offline refusal → `_convert_event`) is unchanged by the branch; none of 147 macOS Tests
+  jobs in 43 other recent runs (2026-11-03 to 04) reran it. In the base failure's teardown a pending "Volume
+  verification" job and a "Disk cache convert_prefs" read were cancelled: check whether the conversion waits
+  behind them while offline instead of being refused at once (Rivet's hypothesis, unconfirmed). Cause not yet
+  found (Quick Fixes 10's handoff).
+  Again on `agent/activity-window` CI 41818074716 (`a2f040f`, macOS Tests 2/3, job 126533965855, `[a Live check comes due
+  while offline]`), passed on rerun. The branch's AW-5 change (`384f93f`) to `_convert_event`'s offline branch sets
+  `convert.error`, which line 626 waits for, before `_convert_stopped`, and the offline answer still comes from
+  `FolderCache.submit`'s single-shot path; the Reviewer ran it 12 times under 16 CPU burners with `--reruns 0`,
+  all passing.
+  Again on macOS: Ground CI 42031225750 (Tests 1/3, job 127257995260, `90d8d9b`, the `[as it comes]` case).
+- [ ] `test_load_queue.py::test_an_automatic_load_waits_for_the_selection_to_settle_only_while_loads_are_busy`:
+  one RERUN on `agent/activity-window` CI 41794579242 (`a141e60`, Ubuntu Tests 1/3, job 126455595537):
+  `assert explorer.settling` at line 674, right after a third folder is selected while the second's load is busy;
+  passed on rerun. The test drives `FolderExplorer` only, with real settle timers (`SETTLE_MAX` 1.0), so the wait
+  probably ended before the assertion on a slow runner. Cause not confirmed.
+- [ ] `test_gui_responsiveness.py::test_rendering_never_reads_filesystem_or_disk_cache`: two RERUNs in one local
+  run on `agent/activity-window` (`d4593c8`, teardown and then its rerun's setup): `AssertionError: GUI rendering
+  performed I/O` raised in a thread (pytest-qt's "Failed to process unraisable/thread exception"); not reproduced
+  in 3 more runs. Probably a thread another test left behind (a helper's artifact cleanup, `shutil.rmtree`),
+  started during the test and counted by `this_tests` as its own. Fix proposed: count only threads the test's
+  own service starts.
 - [ ] `test_result_lifecycle.py::test_save_x_eviction_of_the_same_key_before_its_transaction_saves_the_newer_copy`:
   `waitUntil` timed out (30 s) at line 71, in the same local run as the entry above (load ~37); passed on
   retry and 5 of 5 alone. Cause not looked into.
+  The sibling `test_lookup_x_eviction_of_another_result_shows_it_from_disk` timed out the same way (30 s at line 71, the
+  `saved_plot` helper) in Tally's review run on `agent/folder-info` (`f57629c`, 2026-11-05, a slow run: 4m13s against
+  2m38s), and passed on rerun.
 - [ ] `test_live_plots.py::test_a_floating_plot_runs_and_follows_with_its_settings_in_its_window`
   reran once on macOS CI (run 40260284152): `'completed' == 'cancelled'`. Cause unknown
   ([audit](../.ai/sessions/2026-10-28-claude-v0.0.6-checks/audit.md) #23, 2026-10-28). Again in a local full
   run on Ground (Quick Fixes 8, 2026-11-01, Rivet's handoff). Again on Ubuntu: Ground CI 41567847672 (Tests 1/3,
-  job 125693660872, `5878bd2`, 2026-11-03), the same `'completed' == 'cancelled'`, passed on rerun.
+  job 125693660872, `5878bd2`, 2026-11-03), the same `'completed' == 'cancelled'`, passed on rerun. Again on macOS:
+  `review/v0.0.9-0de469b` CI 42757504516 (Tests 1/3, job 129635247356, `58abfdb`, 2026-11-10), passed on rerun (that
+  branch made `AnalysisInstance.job_id` a property whose setter only enables the memory row's Cancel).
 - [ ] `test_analysis_gui.py::test_scatter_from_the_panel` (a Dash/web-view plot) reran in local
   full runs on 2026-10-20 (`dld-d7` and `refactor-prep` handoffs); it passed on retry and alone.
   Cause unknown (audit #16, 2026-10-28).
@@ -377,6 +472,31 @@ How to use it:
   No rerun in the 36 test jobs since 2026-10-23 (Quick Fixes 2). Its macOS teardown failure
   (`f9faefd`) may have been the same message-handler race as the scatter test's, which
   `--no-qt-log` removes (`cd2b0c3`); keep it open a while longer.
+- [ ] **`test_share_detection` patches `os.path.realpath` process-wide**: a leftover `IOService` request then fails
+  `Path.resolve()` in the helper launch ("Clean up disk cache failed … share_of stat'ed a source path"), a warning
+  only, seen in Mendy's local runs for LR-15 (2026-11-05). Not a RERUN yet; the patch should be scoped to the call it
+  tests.
+- [ ] **`test_convert_helab.py::test_a_killed_helpers_workers_exit`** (`AssertionError: the pool started`): under `-n 8`
+  the converting helper's pool workers weren't yet visible to `psutil` when its first `shot_converted` arrived; 2 reruns
+  in Ledger's local run on `agent/folder-info` (`4dd31db`, 2026-11-05), 1 in its final run, and 2 under load ~500 in
+  Relay's on `agent/app-updates`; passed on rerun, unrelated to both branches. Likely fix: wait briefly (bounded) for
+  the children before asserting, or have the helper report its pool's pids.
+  A second symptom (block 75's review, 2026-11-11 and 2026-11-17, its sandbox): `assert [psutil.Process…] == []`,
+  three Python processes in `status='zombie'`, 2 reruns then failed in both runs. The workers had exited; likely the
+  sandbox's process 1 doesn't reap orphans. Not reproduced in the cloud session's three runs, nor with pytest as
+  process 1 (`unshare --pid --fork`). Likely fix: count a zombie as exited (A75.3).
+- [ ] **`test_basic_plots_v2_hist2d.py::test_toggling_planes_removes_and_restores_their_rate_bars[PyQtGraph]`**
+  (`RuntimeError: wrapped C/C++ object of type ViewBox has been deleted`, in `SpaceScale.fit` → `sizes`): fails every
+  time with PyQt6 6.12.1 (a cloud container's unpinned venv, on `09ca79b` too); passes with the lock's 6.11.0. A
+  timer's fit after the panels were replaced. Look at it before PyQt6 is bumped (block 75).
+- [ ] Sightings from block 75's review (its first run, 2026-11-11, on `d2bd306`), not seen since:
+  `test_basic_plots_v2_hist2d.py::test_dots_on_a_black_or_white_plot_area[local density]` (worker crashed, passed on
+  rerun, cause not established) and `test_correlations.py::test_fifty_shots_of_two_thousand_events_take_seconds`
+  (25.5 s against 20, passed on rerun; see its entry above).
+- [ ] **The updater on Windows, not yet seen on a lab PC** (Sentry's AU-7, AU-8; `ba22460`): whether a DLL uv
+  hard-linked into HeLab's venv and loaded by another venv's Python is told apart (built: each Python's modules by
+  path, a test on Windows CI), and whether git or uv flash console windows during an update (built:
+  `CREATE_NO_WINDOW`). Until M68.3.
 
 Tony (2026-10-22): note these, no fixes for now; raise them again only if they keep
 happening. Counted over the last 12 CI runs from `gh api repos/TonyXTYan/HeLab/actions/jobs/<id>/logs`
@@ -387,219 +507,57 @@ crashed" on CI with no traceback is usually CI's 120 s timeout, whose stacks
 
 ## Fixed
 
-- [x] **A runner whose /tmp is a mount of its own failed the result-cache, lifecycle and offline
-  tests.** Ground CI 41587336570 (`a51176f`, Ubuntu Tests 3/3, job 125755838908) and 41570883747 (`b1a16d3`,
-  Ubuntu Tests 1/3, job 125703300662), both on ubuntu-26.04 image 20261018.50.1: the tests' folders under
-  `/tmp` weren't on a trusted mount, so cached reads waited for a volume check the tests' own FolderCaches never
-  run ("its volume wasn't verified within 120 s"), on every rerun. Not store-v4 and not test order (Rivet).
-  Fixed: conftest names the temp folder's and `--basetemp`'s mounts in `HELAB_TEST_FIXED_MOUNT`, which
-  `data_roots.fixed_mount` trusts only when set (`ee4bbdf`, `21e614a`; landed `ab0b306`). Repro: `TMPDIR` on a
-  mounted disk image; without the fix 63 failed and 20 errors.
-Landed in `dev/v0.0.8` (`dev/v0.0.7`'s were dropped at the v0.0.7a1 tidy-up; their release-notes
-lines are in TonyXTYan/HeLab#10):
+Landed in `dev/v0.0.9` (`dev/v0.0.8`'s were dropped at the v0.0.8a1 tidy-up; their release-notes lines are in
+TonyXTYan/HeLab#11):
 
-- [x] **A user script with `from __future__ import annotations` and a `@dataclass` failed to load**
-  (`AttributeError` from `dataclasses._is_type`; found writing the manual, 2026-11-03):
-  `ScriptsManager._load_script_file` ran the module without registering it in `sys.modules`. **Fixed** (`c8d400c`,
-  Docs floor, landed `b0e3aac`): the module is in `sys.modules` as `helab.scripts.dynamic.<file name>` only while
-  its file runs (`scripts_manager._importing`), then whatever held the name is put back; `test_script_modules.py`.
-- [x] `helab cache --help` printed a person's name: `helab/cache_cli.py` built argparse's description from its
-  docstring. Public CLI output. **Fixed** (`0ab9c87`, Docs floor, landed `b0e3aac`): an explicit `DESCRIPTION`;
-  `tests/test_cli_help.py` keeps the user commands' help free of names and item IDs.
-- [x] **A shot held from a fallback External stopped Live** (found by the TXY Priority floor's tests for review
-  TP-3, 2026-11-03): under a list such as `m23v1 › m19v1`, a shot Live held from External (the fallback) that an
-  entry of the list then had made `live_check` and `save_held` stop with "changed". **Fixed** (`8f250df`, landed
-  `9bf99ff`): Live reads such a shot again, as A39.2's switch does (External feeding the mismatch rule meanwhile),
-  and `save_held` composes with `reclaim=False`; tests of `live_check` and `save_held` under the list fail without
-  the fix.
-- [x] `test_converter_tab.py::test_the_cache_tab_shows_and_clears_converted_txy` failed all 6 tries in two `-n 4`
-  runs on the TXY Priority floor (2026-11-03); it passed alone. **Cause:** it counted converted TXY in the xdist
-  worker's temp folder (conftest's `DIR_TEMPS`, one per session), so any test that converted to "temp" earlier on
-  the same worker (`test_explorer_convert`'s `[temp]` case, the floor's `test_convert_folder`) left files there,
-  and each retry then hit `FileExistsError` on its own folder; reproduced in one process with either test first.
-  **Fixed** (`f944a5a`, landed `9bf99ff`): each of those tests has its own temp folder. CI 41590741400: no RERUN.
-
-- [x] **Plotly worker deaths** in `test_plot_backends.py::test_2d_plots_draw_with_every_library`'s Plotly cases
-  (`[values0-Plotly-CountsPerShot]`, `[values0-Plotly-TxyHistograms]`, `[values1-…]`, `[values2-…]`): an xdist worker
-  crashed or aborted ("Fatal Python error: Aborted"), each passing on retry. Seen on Windows CI 40803552596;
-  `agent/byte-units` CI 40865344851 (job 123418722344, gw3); Ground CI 41084197666 (job 124161029996, `dd540cd`) and
-  PR CI 41095142656 (`8ccc0be`); `agent/plot-identity` CI 41158691080 (job 124411181934, gw1); `agent/caching-v2` CI
-  41389534725 (macOS, job 125097691928, gw8); and, once three test groups put the crash order on gw1 of group 2/3,
-  CI 41481668334 (macOS 2/3), 41484513530 (Ubuntu 2/3 and macOS 2/3), 41488725971 (macOS 2/3), 41489860538
-  (Ubuntu 2/3) and 41490372206 (Windows 1/3). **Cause** (Quick Fixes 9): four test files made the worker's
-  `QApplication` with an empty argument list (`test_memroyUsageWindow.py`'s session fixture, `test_icons_pt.py`'s
-  autouse fixture, `test_icons_ut.py` and `test_main_ut.py`'s `setUpClass`); when one ran as the worker's first Qt
-  test, QtWebEngine's first web view ended the process (a qFatal, "Argument list is empty, the program name is not
-  passed to QCoreApplication", SIGABRT under `WebContentsAdapter` from `PlotlyPane.__init__`). A replay of gw1's
-  order aborted 5 of 5; a bisect by file left `test_memroyUsageWindow.py` then the Plotly case. **Fixed**
-  (`b0eb914`): those fixtures take `qapp` or `conftest.qt_application()`, a subprocess script passes
-  `sys.argv[:1]`; `tests/test_qt_application.py` guards it (no `Q*Application()` or `([])` in `helab/` or
-  `tests/`) and replays the crash order. CI 41493818761: no RERUN, and gw1 survived the old order. Not this cause:
-  the SIGTRAP and the Matplotlib case (open above).
-- [x] `test_live_plots.py::test_transfer_fractions_highlight_follows_lives_newest_shot`: worker gw2 died ("Fatal
-  Python error: Segmentation fault") on `agent/caching-v2` CI 41471378031 (`76e0f91`, Ubuntu Tests 2/2, job
-  125365677960, `[PyQtGraph]`), and locally on macOS (`[Matplotlib]`, 2026-11-03); each passed on retry. **Cause**
-  (Lumen, `823589a`): the tests make a Scripts panel with no Qt parent, which becomes cyclic garbage once `plot()`
-  returns; Live Scripts' amber start note was a style sheet, so polishing the panel ran Python
-  (`ElidedLabel.changeEvent`), and a garbage collection there freed the half-polished panel (SIGSEGV in
-  `QWidgetPrivate::updateIsOpaque`). Not the library switch (the crash came before it), and users can't hit it (the
-  app's panel is Qt-owned; a replaced plot widget stays Qt's until its `deleteLater`). **Fixed** (`823589a`): the
-  note is amber by its palette; a nested pytest forcing collections in the polish (SIGSEGV before), a
-  no-Python-in-polish test and a library-switch guard test. The test rule: [testing](../.ai/architecture/testing.md)
-  (A52.1 for the other test sites).
-- [x] `test_presets_plots.py::test_an_arrangement_preset_round_trips_every_bundled_script` hung on a modal "Preset
-  can't be read" until killed at 100 s, on `agent/v4-switch-on` CI 41484277419 (Ubuntu Tests 2/3, job
-  125410633098). **Cause** (Lumen): a preset saved while an identity probe is out is held as owed and written when
-  the probe answers; the test's simulated restart shut the helpers down before that write, so the re-read lacked
-  the preset. A real quit waits for it. **Fixed** (`566eed6`): the restart waits for an owed write
-  (`restart_presets` asserts `not presets_saving()`); `presets.warning_box` is a seam, and conftest's autouse
-  `no_modal_warnings` fails any test that would wait on that modal instead of hanging (Prismo's L1).
-- [x] `test_explorer_convert.py::test_auto_convert_beside_on_a_share_once_confirmed_or_turned_off[off]`: the share
-  question didn't appear within 5 s (line 114), on `agent/v4-switch-on` CI 41482722171 (macOS Tests 1/2, job
-  125405134241) and once in the plot-library-crash floor's local full run (its A~1); passed on rerun. **Cause**
-  (Ember): on a slow runner Live's next tick queued a conversion (beside False, the flag not yet known) before the
-  test set the folder's beside flag, and nothing ran it, so auto-convert stayed "requested"; the same race gave
-  `…asks_retry_or_hellabs_folders[retry]` a stale payload. The app is right both ways. **Fixed** in the tests
-  (`beside_flag_in_live`, merged `f1194df`): the old tests failed 4 of 13 loaded rounds, the new ones 1,200 of 1,200
-  passed.
-- [x] `test_convert_helab.py::test_two_writers_side_by_side_lose_nothing`: `IndexUnavailable … database is locked …
-  SQLITE_BUSY` on Windows, Ground CI 41476107464 (Tests 2/2, job 125382190899, twice), then `[a writer missing its
-  window]` at shot 0 after 0.04 s on CI 41483647539 (Tests 3/3), and failing after 5 reruns in Converter backends on
-  `agent/converter-ux` CI 41489860538 and `agent/preset-modal-hang` CI 41500431969 attempt 1 (branches without the
-  second fix). **Cause:** the test's writer processes open the index per shot, and on a slow runner one missed its
-  window past `BUSY_SECONDS`, which the app takes as harmless (the conversion is tried again later). **Fixed** in
-  the test (Quick Fixes 9): writers try such a shot again (`324ad79`, 4 times), then until `RETRY_SECONDS` (30 s),
-  as a conversion is retried for as long as it takes (`28d8973`); a 1 ms repro case kept (the old writer fails it 7
-  of 10).
-- [x] `test_release_recovery.py::test_detached_pr_stamp_records_source_branch_and_merge_ref_without_replacing_commit`:
-  `assert 'unknown' == 'detached'` at :337 on Windows CI 41481668334 (Tests 3/3) and 41490372206 (Tests 3/3).
-  **Cause:** `build_info._git` gives each git call 2 s, and `git status --porcelain` on the test's fresh
-  `--no-checkout` clone (it refreshes the whole index) took longer on a slow runner, so `checkout_build_info`
-  returned an all-"unknown" stamp. **Fixed** in the test (`a599ac6`, Quick Fixes 9's option (b)): one untimed `git
-  status` first; the app keeps 2 s per git call. Option (a), a longer timeout where it can't slow the app's start
-  (the build's stamp), only if a real build ever stamps "unknown".
-- [x] `test_live_convert.py::test_a_conversion_refused_offline_stops_auto_convert_and_says_so`: "Live stopped:
-  Cancelled" where "auto-convert stopped: not while working offline" was expected (line 575), `agent/caching-v2` CI
-  41472779247 (`1cffaba`, macOS Tests 2/2, job 125370535914); passed on retry. **Cause:** Live checks every 20 ms
-  there; a check its tick asked for while the test was offline was refused, and its "cancelled" halted Live
-  first. **Fixed** in the test (`d03c0c6`, Quick Fixes 9): Live's next check is queued before going offline
-  (`next_request`); the repro case kept.
-- [x] `test_live_scripts.py::test_a_reload_waits_for_a_run_of_its_scripts_on_the_worker_thread`: `in_flight()`
-  empty at :206, Ground CI 41463943327 (Ubuntu Tests 1/2, job 125340069131); passed on retry. **Cause:** the test
-  waited for `runner.in_flight()`, which counts a job from when it is queued; on a busy runner the reload cancelled
-  the still-queued job, which then ended uncomputed. The app is right (a cancelled run that never started
-  shouldn't hold a reload). **Fixed** in the tests (merged `f534ede`): it and
-  `test_removing_the_folder_a_reload_waits_for_ends_the_wait` wait for the script's `STARTED` event; 200 runs under
-  load with no RERUN.
-- [x] **Windows test jobs near their limit:** Ground CI 41460607344's Windows Tests 2/2 took 24 min 40 s (usually
-  10–13; no single test, the longest gap 18 s: a slow runner), and Ground CI 41476107464's Windows groups 20.3 and
-  21.1 min of pytest, against a stop line of about 25 and the job's 30. **Fixed** (Quick Fixes 9): three test
-  groups per OS (`9787e35`; Windows about 9–11 min a group since), with `--session-timeout` (`457debc`) and the
-  junit.xml artifact (`5324a7f`) so a job cut short keeps its reasons.
-
-- [x] **A quit test leaves its `GUIWatchdog` running** (a log line, never a failure): `HelabMainWindow.closeEvent`
-  stops the watchdog only on its full path; it returns early when a close waits for saves (`_wait_for_saves`
-  opens `QuitSaveDialog`) or a quit dialog is open, and `qtbot.addWidget`'s close at teardown doesn't stop it
-  either. The worker, idle at the end of its run, then logs `ERROR:root:GUI stalled for 62.74s; capturing
-  thread stacks` (`gui_watchdog.py:40`). Seen in a local full run on `agent/caching-v2` (2026-11-02; the
-  faulthandler dump showed the main thread idle in execnet beside a live `GUIWatchdog` thread) and 4 times on
-  `agent/caching-v2` CI 41393351958 (`28d5844`: Windows Tests 1/2 twice, Windows 2/2 and Ubuntu 2/2 once).
-  Likely `tests/test_quit_confirms.py` or `tests/test_txy_last_used_quit.py` (not pinned: neither reproduces
-  alone). Fix: A47.3 (finish or cancel the dialog in those tests, or stop the watchdog when the window is
-  destroyed). Vault's handoff, step 3.
-  **Fixed** (`36b2224`, A47.3, Quick Fixes 9): `_watch` ends once its QObject is deleted, so a window deleted
-  without its full close takes the thread with it (`tests/test_gui_watchdog.py`). The "GUI stalled" lines still
-  seen on Windows CI were then named (`1bc8020`: the line names its window and, under pytest, the test that made
-  it and the test running now): in CI 41449699791 and 41455114540 every line's window was made in the test running
-  then (the accessible-names walk, up to 27.8 s; the Debug runner's tests; a preset Live test), so these are tests
-  blocking the GUI thread with their own window, not a leak; lines that seemed to fire during converter tests were
-  another worker's output interleaved in the log ([testing](../.ai/architecture/testing.md)).
-- [x] `test_io_service_run.py::test_a_helper_still_starting_when_helab_quits_is_stopped` (A40.1's guard test):
-  `TimeoutExpired` after 10 s at :162, `agent/caching-v2` CI 41451159277 (Windows Tests 2/2, job 125296521261);
-  passed on rerun. Its `Popen` fake took any `HeLab-*` thread, so another IOService's helper start meanwhile
-  entered it and could be `started[0]`, which the test never kills (`this_tests` wouldn't help: that thread starts
-  after the patch). **Fixed** (`d480a82`, Quick Fixes 9): the fake takes only this request's start, known by its
-  stderr file in the request's folder (`IOService.before_start`); the repro case kept. CI 41455114540: no RERUN.
-- [x] `test_io_trace.py::test_the_gui_process_never_touches_source_folders`: `waitUntil timed out in 20000
-  milliseconds` at :259, inside `wait_idle` (not the invariant's assertion, which comes after), on Windows CI
-  41456480233 (`agent/caching-v2` `2247b69`, Tests 2/2, job 125314458602) and 41457940413 (`agent/converter-ux`
-  `baf7a1c`, Tests 2/2, job 125319510384; the first attempt 34 s, the rerun 8 s); each passed on rerun. Neither
-  branch reaches it (the test runs with store-v3 and builds no Folder details panel); the test takes 9–18.5 s on
-  Windows runners (3.4 s locally), near its 20 s wait. **Fixed** (`ee4994b`, Quick Fixes 9): its five helper waits
-  share `HELPERS_MS` = 60 s; other tests' `wait_idle` keep 20 s; the assertions are unchanged.
-- [x] Beside conversion failed on a file system with neither hard links nor a no-replace rename:
-  `txy.write_atomic` refuses rather than risk replacing a file, and the run stopped with the reason (Quick
-  Fixes 7, `c194f37`; Q38.1). **Fixed** as Tony decided (Converter UX, landed `ed7bcf9`): the helper sends
-  `beside_refused`, and the app and `helab convert` ask Retry, or write to HeLab's cache or temp folder
-  instead, never silently. The lab share itself is M38.1 and M48.2.
-
-- [x] `test_typing.py::test_pyright_helab` and `test_accessible_names.py::test_every_script_and_each_library`
-  passed pytest-timeout's 120 s on a slow macOS runner: `agent/caching-v2` CI 41389534725 (`93a938b`, macOS
-  Tests 1/2, job 125097691928) killed the pyright test's worker 5 times ("node down: Not properly
-  terminated") and the walk's once ("Timeout (0:01:40)!"); each passed on rerun. Their normal times sit near
-  the limit (pyright 40–97 s, the walk 27–99 s across OSes; 115–142 s and 123 s on that runner).
-  **Fixed** (Quick Fixes 9): their own `pytest.mark.timeout(300)`, each with a guard test: `test_typing.py`
-  (`e8a28a1`), the walk (`5f52068`); CI 41392473183 and 41394539355 green with no RERUN.
-- [x] `test_folder_icons.py::test_native_icon_delivery_is_shared_and_rendering_stays_memory_only`:
-  "Painting an icon performed I/O or submitted work" raised on another thread (pytestqt "Failed to
-  process thread exception"), Ground CI 41164525298 (Windows Tests 1/2, job 124429158185, gw0,
-  `82c9db3`); passed on rerun. It patches `os.stat` and `os.scandir` for the whole process, so likely
-  another thread in the worker stat'ed meanwhile (the trap above). Fix: check only the GUI thread's calls
-  (Quick Fixes 8, 2026-10-31).
-  **Fixed** (`eccb23c`, Quick Fixes 9): the I/O fakes raise only on the GUI thread; the repro case kept.
-- [x] `test_io_service_run.py::test_writing_held_data_out_counts_as_progress`: `assert (2 == 1)` at
-  line 40 (two progress marks, 0.7 ms and 1.4 ms, where one is expected), Windows CI 40863356565
-  (job 123411955603, `agent/txy-index`); passed on retry. Again: `agent/runner-tools` CI 40989399407
-  (Windows); Ground CI 41084197666 (Windows Tests 2/2, job 124161029996, two marks 0.96 ms and 1.5 ms);
-  Ground CI 41158349537 (Quick Fixes 8, Windows Tests 2/2, job 124410096333, twice); `agent/caching-v2`
-  CI 41164715526 (Windows Tests 2/2, job 124429733436, marks 1.4 ms and 5.2 ms); Ground CI 41182171527
-  (`23ab189`, Windows Tests 2/2, job 124481666642); `agent/caching-v2` CI 41186805673 (`9abdb58`, Windows
-  Tests 2/2, job 124495315262, twice, marks 0.72/1.36 ms and 0.73/1.36 ms). A Windows timing flake;
-  IOService untouched by those branches. Tony, 2026-10-31: a Quick Fixer hunts its cause.
-  **Fixed** (`3bafef1`, Quick Fixes 8): not two progress marks. The test's fake replaced `subprocess.Popen`
-  for the whole process, so another thread's helper start (left over from an earlier test) was counted;
-  the test now counts only its own thread's calls (the repro kept as a second case). `IOService._run`
-  unchanged. Ground CI 41202772809 (`110033d`): no RERUN.
-- [x] **0.0.7a1 got no tag and no draft** (2026-10-31): `main`'s "Tag tested main commit and create draft
-  release" (run 41110274554, job 124257980580) stopped in `release_draft --validate-only` with a
-  `JSONDecodeError`. Every entry ending in `/helab/_build_info.json` was read as JSON, and in the macOS
-  zip `Contents/Frameworks/helab/_build_info.json` is now a symlink (`zip -y` stores its target's path):
-  the shipped cython kernel makes PyInstaller keep `Frameworks/helab/` a folder and link its data files
-  to `Contents/Resources/`. The packaged stamp was right (0.0.7a1, `e03c32a`, clean). PR CI never runs
-  this step. Fixed on `dev/v0.0.8`: a linked stamp is followed and must lead to another stamp
-  (`tests/test_release_recovery.py`; the old check fails and the new one passes on that run's macOS
-  zip). Tony chose no hotfix to `main` (2026-10-31): v0.0.8's release is the first with zips. Running
-  `release_draft --validate-only` on PR builds would have shown it before the merge: since `c201c01`
-  every 3.13 build checks its own archive (`release_draft --check`, A39.1).
-- [x] `test_raw_fill.py::test_encoding_a_large_raw_file_keeps_heartbeats_going` (new with C3-1): failed
-  after 5 RERUNs on macOS CI 41186805673 (`agent/caching-v2` `9abdb58`, Tests 1/2), 2–4 heartbeats where it
-  asked for ≥ 5. The test counted heartbeats in a fixed 0.3 s window at a 0.02 s interval, and a loaded
-  runner's ticker thread got fewer turns; the code was fine. Fixed in the test (`375562e`, landed
-  `c2d0ece`): the slow encode lasts until three heartbeats have come, with a 10 s deadline; 25 of 25 runs
-  under a 12-process CPU load with reruns off, and it fails without C3-1's ticker. CI 41188263711: no
-  RERUN.
-- [x] `test_cache_switch.py` left three `sqlite3.Connection`s unclosed (`ResourceWarning: unclosed
-  database`; found by the TXY Index floor on `9f0b21f`). Fixed on `agent/caching-v2` (`46f481f`, landed
-  `ad86bd3`): the leaks were the tests' own `with sqlite3.connect(...)` blocks (29 in 11 files; sqlite3's
-  context manager commits but never closes), not the store's error paths; tests now use
-  `contextlib.closing`.
-- [x] `test_live_convert.py::test_a_converted_shot_asks_for_lives_next_check`: `'' == 'check'` at :231,
-  macOS CI 41158349537 (Tests 2/2, gw3; passed on rerun). A race in the test: when two ticks in a row are
-  late, a check queued with a conversion is answered by `cycle` without running it, so the test reached
-  :230 with a conversion queued and no check out yet. Fixed in the test (`8145ff1`, IO Fixes, landed
-  `471966b`): it waits for the conversion and a check, with `live_interval` 0.02 and 0 (0 reproduced it
-  3/3).
-- [x] `test_cache_mover.py::test_startup_waits_out_a_move_then_recovers_and_registers`: `[True, True,
-  True] == [True]` at :198, CI 41162160704 (IO Fixes `623ce20`, Windows Tests 1/2); passed on rerun.
-  Windows frees a killed helper's `move.lock` a little later, so `startup` found it held and waited again.
-  Fixed: the test's `wait()` also waits until the move lock is free (`e8e7ebc`).
-- [x] `test_one_running.py::test_the_running_lock_is_held_by_one_process_and_freed_when_it_ends`:
-  `None is not None` at :50, Ground CI 41160032390 (Windows Tests 1/2, job 124415375251). It waited on
-  `take_running`'s tuple, always truthy, so never waited out Windows' late release of a killed process's
-  lock. Fixed: it waits on the lock itself (`f128623`).
-- [x] `test_main_split.py`'s window test (`[1300]`) failed on Windows (CI 41161048586, 41161254527): its
-  window's splitter width depended on the worker's history (without `IconsInitUtil.initialise_icons()` the
-  side toolbars show their text, and whichever earlier test set the icons up decided it). Fixed: the test
-  checks the panels against `fitted()` for the splitter it got (`279fc8b`), the file sets the icons up for
-  every test (`04a667a`), after the `QApplication` (`1f86ca2`: icons made first aborted six workers on CI
-  41164525298). Other window tests: A43.1.
+- [x] `test_quit_confirms.py::test_a_teardown_stuck_where_the_watch_cant_run_is_ended_from_the_crash_files_timer`
+  (`assert '__del__' in ''`, 2 reruns then failed in both of block 75's review runs, Python 3.13.5): Python 3.13.5
+  closes the crash file's object in its last collection (3.13.14 doesn't, which is why CI passed). Fixed in
+  `7b1e5ef` (R5: faulthandler's timer gets an `os.dup` of the descriptor; fast-forwarded `6230b19`).
+- [x] `side_projects/laserlock/tests/test_laserlock.py::test_window_draws_hops` (`assert 0 == 1`, the review's
+  laserlock run): the window redraws hops at most once a second from its last redraw, and the test waited a fixed
+  0.8 s. Fixed in `d64999b` (waits for the line, 10 s at most).
+- [x] `test_dash_server.py::test_a_port_another_program_holds_on_all_addresses_is_left_to_it[ipv6]`
+  (`OSError: [Errno 97] Address family not supported by protocol`, 5 reruns then failed, a cloud container, on
+  `09ca79b` too): no IPv6 in the kernel while `socket.has_ipv6` is true. Fixed in `05deb92` (skips there).
+- [x] **Live stopped picking up shots after a conversion** (the lab PC, 2026-11-11, twice: no check or
+  conversion for 2 h and 1.5 h until Live off and on). A Live check answering `live_unchanged` stayed in
+  `FolderCache.jobs` until its `done`, so a check asked for in between was joined to it and never ran. Fixed in
+  `997e4e5` with a backstop (`0a90050`) and the unreadable-file rule (`c24bd5d`; block 74, merged `e6603ab`); M74.1.
+- [x] **Stale `index.lock` in checkouts** (2026-11-12): `build_info._git`'s `git status`, run by every process
+  importing `helab.utils.constants`, refreshed the index under its lock, and its 2 s timeout's kill under load
+  left an empty `index.lock` that stopped the next commit (floors and Ground). Fixed in `8e882fa`
+  (`GIT_OPTIONAL_LOCKS=0`; merged `e6603ab`); the per-process git calls remain (A74.3).
+- [x] `test_convert_helab.py::test_a_raw_file_unreadable_for_20_s_is_unconvertible_and_holds_nothing_up`
+  reran once (Windows CI 43150068338, Tests (2/3), the lab copy's run of `58304e7`): it asked for
+  "Couldn't be read for 25 s:" and got 26 s, the clock going on during a slow run (the app was right).
+  Fixed 2026-11-12: the test accepts 25–29 s.
+- [x] `test_accessible_names.py::test_every_script_and_each_library`: "Basic plots › Plot T, X, Y histograms:
+  QTabBar < QMainWindow < QSplitter < HelabMainWindow: no ID" (Windows CI 41086378298, 41465454700, Ground CI
+  42765698387). Cause: the walk ran before the debounced dock fit that names the tab bar, late behind a stall in
+  that same fit. Fixed in `762d56c` (GUI threads audit, GT-10: `DockTabCloser.fit` maps the area's docks once, and
+  the walk runs pending fits first; merged `0930096`).
+- [x] **Auto-load pause state carried across tests** (test isolation; Ground CI 41981742368 and `agent/folder-info`
+  42001112700, RERUNs of `test_text_length.py`'s long-name test): `test_result_lifecycle`, `test_result_cache_plots` and
+  `test_result_cache_review` patch a tiny disk budget and left the app-wide `FolderCache` paused (ten such tests in a
+  suite trace); the next window test's `update_auto_load_pause()` on the real budget then showed "Disk cache below 80% —
+  automatic loading resumed" in front of its status bar, eliding the Live phrase's end, and auto loads stayed paused in
+  between. Fixed in `626ca02`: conftest's autouse `no_carried_disk_pause` clears the cache's usage and pause state
+  before each test without emitting; `tests/test_carried_disk_pause.py` runs two tests in order and fails without it.
+- [x] **An elided label raised in Qt's event loop as it was deleted** (LR-3's T3, `73098fa`): `ElidedLabel.event`'s
+  override was also called for events Qt sends while deleting the label, where `super().event()` raised "wrapped
+  C/C++ object of type ElidedLabel has been deleted". Seen as a RERUN of
+  `test_result_cache_plots.py::test_the_source_line_marks_reuse` on Windows, Ground CI 41981742368 (Tests 1/3, job
+  127093226656, `e638a22`). Fixed in `98a23af`: the override is gone and the app's tooltip filter (`TooltipWrap`)
+  shows an elided label's full text. **LR-3's Windows summary line** (CI 41976935066, 41977069786, 41979494346:
+  `test_folder_summary.py`'s fixed height and `test_text_length.py`'s sizes failing on every rerun): the Live line
+  was measured before its layout sized it, and the tests used macOS sizes; fixed in `fc81f78`, `e638a22`,
+  `c713f4c` (CI's offscreen Windows font needs 259 px where macOS needs 157).
+- [x] **Folder details' conversion said nothing of a raw file whose read stopped early** (A58.2): only Live's
+  auto-convert named it and notified. Folder details' Convert row now names it (one by name, several counted, the
+  detail in its tooltip) and each file notifies once per session whichever conversion read it, through the shared
+  `explorer_convert.note_read_stop` and `read_stops_text` (`6b22d8d`, Quick Fixes 10, landed `20dd672`). The row
+  isn't amber for it yet (A60.1).
+- [x] **The release job's notes linked the API's URL for the Workflow Run** (`github.event.repository.url`; v0.0.8a1's
+  draft, run 41746737106), with no tag link and no comparison: `release_draft.release_body` now writes them, the
+  run link from `github.server_url` (A59.1; `ca0bd61`, `be2f0e5`, `9e06bcb`, Quick Fixes 10, landed `20dd672`).

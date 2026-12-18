@@ -46,6 +46,8 @@ _worker_id = os.environ.get("PYTEST_XDIST_WORKER", "main")
 os.environ["HELAB_DIR_TEMPS_OVERRIDE"] = tempfile.mkdtemp(prefix=f"helab_test_temps_{_worker_id}_")
 os.environ["HELAB_DIR_CACHES_OVERRIDE"] = tempfile.mkdtemp(prefix=f"helab_test_caches_{_worker_id}_")
 os.environ["HELAB_APP_DIR_OVERRIDE"] = tempfile.mkdtemp(prefix=f"helab_test_app_{_worker_id}_")
+# No console file (``helab.utils.console_tee``, LR-15): test runs print as they did, apps they start too.
+os.environ["HELAB_NO_CONSOLE_FILE"] = "1"
 os.environ["HELAB_TEST_VOLUME_ID"] = "test-volume"
 os.environ["HELAB_TEST_LOCAL_MOUNT"] = Path(tempfile.gettempdir()).anchor
 
@@ -547,6 +549,28 @@ def default_constants() -> None:
         cache.constants_unsaved.clear()
 
 
+def fresh_disk_pause() -> None:
+    """Forget the app-wide FolderCache's disk usage and its 80% pause (``update_auto_load_pause``),
+    quietly: nothing of the next test is connected yet. Only an existing cache (none is created)."""
+    from helab.utils import io_service
+    service = io_service._service
+    cache = service.folder_cache if service is not None else None
+    if cache is not None:
+        cache.disk_usage, cache._usage_seq = None, None
+        cache.auto_load_paused, cache._full_warned, cache._full_ignored_until = False, False, None
+
+
+@pytest.fixture(autouse=True)
+def no_carried_disk_pause() -> None:
+    """Each test starts with the app-wide FolderCache unpaused and its disk usage unknown. The result
+    cache tests that lower the disk budget (monkeypatched, put back at their teardown) left that cache
+    paused, its usage measured against the small budget; a later test's main window re-decided the pause
+    on the real budget and showed "Disk cache below 80% — automatic loading resumed" in front of its
+    status bar (``test_text_length`` on Windows CI 42001112700), and automatic loads were paused in the
+    tests between. Each test's store is its own (``private_store``), so that usage was another store's."""
+    fresh_disk_pause()
+
+
 @pytest.fixture(autouse=True)
 def no_quitting_cache() -> Iterator[None]:
     """A main window closed while saves were pending waits in its quit window, with the app-wide
@@ -600,3 +624,64 @@ def no_modal_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError(f"a modal warning would wait here: {title}: {text}")
 
     monkeypatch.setattr(presets, "warning_box", fail)
+
+
+# A dialog's, box's or menu's own nested loop (GT-1): names by class, the static helpers as static.
+MODAL_CALLS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("QDialog", ("exec",), ()),
+    ("QMessageBox", ("exec",), ("about", "aboutQt", "critical", "information", "question", "warning")),
+    ("QMenu", ("exec",), ()),
+    ("QInputDialog", ("exec",), ("getDouble", "getInt", "getItem", "getMultiLineText", "getText")),
+    ("QFileDialog", ("exec",), ("getExistingDirectory", "getExistingDirectoryUrl", "getOpenFileName",
+                                "getOpenFileNames", "getOpenFileUrl", "getOpenFileUrls", "getSaveFileName",
+                                "getSaveFileUrl")),
+    ("QColorDialog", ("exec",), ("getColor",)),
+    ("QFontDialog", ("exec",), ("getFont",)),
+)
+
+
+@pytest.fixture(autouse=True)
+def no_modal_in_delivery(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """No dialog, box or menu ``exec()`` while IOService or the analysis runner delivers results
+    (``helab.utils.gui_delivery``, GT-1): its nested loop would stop every helper's events until answered.
+    Such a call raises (so the test doesn't wait on it), and the test fails at teardown even if HeLab's code
+    caught that (a test of the guard itself clears the list it yields). Code reached from a delivery opens its
+    box through ``gui_delivery.outside``. A test that
+    patches one of these names itself replaces this check for that name."""
+    from PyQt6 import QtWidgets
+    from helab.utils import gui_delivery
+    made: list[str] = []
+
+    def guarded(name: str, call: Callable[..., Any]) -> Callable[..., Any]:
+        def run(*args: Any, **kwargs: Any) -> Any:
+            source = gui_delivery.current()
+            if source is not None:
+                ours = [frame for frame in traceback.extract_stack()[:-1] if "site-packages" not in frame.filename]
+                made.append(f"{name} while delivering {source!r} results, from:\n"
+                            + "".join(traceback.format_list(ours[-6:])))
+                raise AssertionError(f"{name} opened while delivering {source!r} results (GT-1)")
+            return call(*args, **kwargs)
+        return run
+
+    for class_name, methods, statics in MODAL_CALLS:
+        cls = getattr(QtWidgets, class_name)
+        for name in methods:
+            monkeypatch.setattr(cls, name, guarded(f"{class_name}.{name}", getattr(cls, name)))
+        for name in statics:
+            monkeypatch.setattr(cls, name, staticmethod(guarded(f"{class_name}.{name}", getattr(cls, name))))
+    yield made
+    assert not made, "A modal loop opened inside a result's delivery:\n" + "\n".join(made)
+
+
+@pytest.fixture(autouse=True)
+def no_file_manager(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[str]]]:
+    """No test opens a real file manager (``helab.utils.file_manager.launch``, GT-9): each launch is recorded
+    here instead (the fixture's list) and said to have started."""
+    from helab.utils import file_manager
+    launched: list[tuple[str, list[str]]] = []
+
+    def launch(program: str, arguments: list[str]) -> bool:
+        launched.append((program, list(arguments)))
+        return True
+    monkeypatch.setattr(file_manager, "launch", launch)
+    return launched

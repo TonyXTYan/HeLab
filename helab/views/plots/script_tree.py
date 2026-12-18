@@ -17,21 +17,24 @@ from PyQt6 import sip
 from PyQt6.QtCore import (QCoreApplication, QFileSystemWatcher, QObject, QProcess, QProcessEnvironment, Qt, QTimer,
                           pyqtSignal, pyqtSlot)
 from PyQt6.QtGui import QAction, QBrush, QColor, QPalette
-from PyQt6.QtWidgets import (QComboBox, QDockWidget, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMainWindow,
-                             QMenu, QMessageBox, QPushButton, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
-                             QWidget)
+from PyQt6.QtWidgets import (QComboBox, QDockWidget, QHBoxLayout, QHeaderView, QLabel, QMainWindow,
+                             QMenu, QMessageBox, QPushButton, QStyle, QToolButton, QTreeWidget, QTreeWidgetItem,
+                             QVBoxLayout, QWidget)
 
 from helab.analysis.dataset_view import DatasetView
 from helab.analysis.presets import SavedPlot, ScriptRef, waiting_view
 from helab.analysis.runner import AnalysisRunner, get_analysis_runner
-from helab.scripts import dld, probe, standard
+from helab.scripts import dld, probe, standard, standard_v2
 from helab.scripts.base import DatasetAnalysis, ScriptMetadata
-from helab.scripts.scripts_manager import LoadError, ScriptsManager
+from helab.scripts.scripts_manager import FolderReads, LoadError, ScriptsManager
+from helab.views.folder_dialog import choose_folder
+from helab.utils import activity
 from helab.utils.accessible import id_part, identify, identify_buttons
 from helab.utils.colours import AMBER
 from helab.utils.settings_defaults import SCRIPT_AUTO_RELOAD_SETTING, SCRIPT_FOLDERS_SETTING, read_setting
 from helab.utils.settings_store import app_settings
 from helab.views.ElidedLabel import ElidedLabel
+from helab.views.gaps import LABEL_GAP
 from helab.views.plots.dock import AnalysisDock, DockTabCloser
 from helab.views.plots.instance import AnalysisInstance, LinkedAnalysisInstance
 if TYPE_CHECKING:
@@ -40,6 +43,12 @@ if TYPE_CHECKING:
 
 # ``_add_dock``'s default: tab the new plot with the shown one (``tab_target``).
 AUTO = "auto"
+# The narrowest a run column gets (its "Run" heading); it widens to its buttons ("Plot").
+RUN_COLUMN_WIDTH = 48
+# A script's Plot button while a plot of it is open (LR-2, Q65.2: Tony's pick); it still opens another plot.
+# Not "Add": that word is kept for adding a folder's data to an open plot (comparing folders).
+NEW_PLOT_TEXT = "New"
+PLOT_ACTION = "Plot"
 # Auto-reload: a change starts this wait (ms) before the folder's files are compared, so an editor's save
 # (often a temporary file, then a rename) has finished.
 SETTLE_MS = 750
@@ -62,10 +71,71 @@ PROBES_AT_ONCE = 2
 PROBE_POLL_MS = 100  # How often a running probe's answers are read (only while one runs).
 # Whether folders are test-imported first: tests that aren't about it turn it off (folders then import at once).
 PROBING = True
+# At start, a folder whose test import took longer than this is left for Reload (Q~2, Tony 2026-11-10): HeLab's own
+# import, on the GUI thread, would take about as long at every start (GT-6).
+SLOW_START_SECONDS = 2.0
 PROBED_NOTE = ("HeLab first test-imports each script folder in a separate process, so a script that hangs or "
                "crashes at import can't stop HeLab.")
 # File systems that are network shares (as ``cache_paths``' mounts name them).
 NETWORK_TYPES = ("smbfs", "cifs", "smb", "smb2", "smb3", "afpfs", "nfs", "nfs4", "webdav", "davfs", "remote")
+
+
+# Groups the selector lists as one entry, each a version node in its tree, newest first: (entry, ((group,
+# node label), ...)). Basic plots v2 and v1 are "Basic Plots" (LR-12); every other group is its own entry.
+FAMILIES: Tuple[Tuple[str, Tuple[Tuple[str, str], ...]], ...] = ((standard.FAMILY, standard.FAMILY_GROUPS),)
+
+
+def entry_of(group: str) -> str:
+    """The selector's entry for ``group``: its family's name, else the group's own."""
+    for family, members in FAMILIES:
+        if group == family or any(group == name for name, _ in members):
+            return family
+    return group
+
+
+def is_family(entry: str) -> bool:
+    return any(entry == family for family, _ in FAMILIES)
+
+
+@dataclass(frozen=True)
+class Node:
+    """A top-level node of the Scripts tree: its label, the group whose scripts it lists, its tooltip, and
+    ``older``: a version of its family other than the newest (its run buttons name the version)."""
+    label: str
+    group: str
+    tooltip: str = ""
+    older: bool = False
+
+
+def nodes_of(entry: str, groups: List[str]) -> List[Node]:
+    """The tree's top-level nodes for the selector's ``entry``, given the groups loaded: a family's version
+    nodes, newest first (and a loaded group named as the family itself after them), else the group alone."""
+    for family, members in FAMILIES:
+        if entry != family:
+            continue
+        nodes = [Node(label, name, f"{name}: the newest" if not index else
+                      f"{name}: kept so that its saved results and presets still open", older=index > 0)
+                 for index, (name, label) in enumerate(member for member in members if member[0] in groups)]
+        nodes += [Node(family, family)] if family in groups else []
+        return nodes
+    return [Node(entry, entry)] if entry in groups else []
+
+
+def fit_popup(combo: QComboBox) -> None:
+    """The selector's popup as wide as its longest entry, never cut (LR-12). Qt widens a combo's popup to its
+    entries only in styles with a popup of their own (macOS, Fusion); in the Windows styles it is the combo's
+    width, which shrinks with the panel (Q33.2), and its view cut the entries in the middle ("Basic…ts v1")."""
+    view = combo.view()
+    if view is None:
+        return
+    view.setTextElideMode(Qt.TextElideMode.ElideNone)
+    style = view.style()
+    scroll = style.pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent) if style is not None else 16
+    metrics = view.fontMetrics()
+    widest = max((metrics.horizontalAdvance(combo.itemText(index)) for index in range(combo.count())), default=0)
+    wanted = max(view.sizeHintForColumn(0), widest + 2 * metrics.averageCharWidth()) + 2 * view.frameWidth() + scroll
+    screen = combo.screen()
+    view.setMinimumWidth(min(wanted, screen.availableGeometry().width()) if screen is not None else wanted)
 
 
 def marker_path() -> str:
@@ -141,6 +211,9 @@ class _Probe:
     done_at: float = 0.0  # monotonic: when ``done`` was read.
     lingered: bool = False  # Killed for not exiting after ``done`` (still passed).
     application: str = ""  # What the probe ran its import under (``probe.OFFSCREEN``, or none and why).
+    reads: Optional[FolderReads] = None  # What its import read of the folder (``done``'s), for HeLab's own.
+    seconds: Optional[float] = None  # How long its import took (``done``'s).
+    reads_said: bool = False  # Its ``reads`` line came (after ``done``; its reads may still be None).
     killed: str = ""  # Why it was killed ("": it wasn't).
 
 
@@ -163,12 +236,37 @@ class FolderProbes(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(PROBE_POLL_MS)
         self._timer.timeout.connect(self._poll)
+        # Each passed folder's latest reads (``take_reads``): normcase folder -> its probe's.
+        self._reads: Dict[str, FolderReads] = {}
+        # Each passed folder's latest import time in its probe (``import_seconds``): normcase folder -> seconds.
+        self._seconds: Dict[str, float] = {}
         application = QCoreApplication.instance()
         if application is not None:
             application.aboutToQuit.connect(self.stop)
 
     def busy(self) -> bool:
         return bool(self._queue or self._running)
+
+    def import_seconds(self, folder: str) -> Optional[float]:
+        """How long the last passed probe of ``folder`` took to import it (None if unknown)."""
+        return self._seconds.get(os.path.normcase(folder))
+
+    def take_reads(self, folder: str) -> Optional[FolderReads]:
+        """What the last passed probe of ``folder`` read of it (once; None if none): the import that follows
+        uses them while they are fresh, instead of reading the folder again on the GUI thread (GT-6)."""
+        return self._reads.pop(os.path.normcase(folder), None)
+
+    def activity(self) -> List[Tuple[str, str, Optional[float]]]:
+        """Each probe running or queued (the Activity window): its folder, "importing", "starting" (its
+        process not ready yet), "stopping" (killed, its exit not yet seen) or "queued", and when it started
+        (``time.monotonic()``; None while queued). Memory only."""
+        rows: List[Tuple[str, str, Optional[float]]] = []
+        for item in self._running.values():
+            state = ("stopping" if item.killed or item.lingered else "importing" if item.ready is not None
+                     else "starting")
+            rows.append((item.folder, state, item.started))
+        rows += [(item.folder, "queued", None) for item in self._queue]
+        return rows
 
     def probe(self, folders: List[str], answer: Callable[[Dict[str, Optional[ProbeFailure]]], None]) -> None:
         if not folders:
@@ -233,6 +331,11 @@ class FolderProbes(QObject):
                 item.ready, item.application = time.monotonic(), str(event.get("application", ""))
             elif isinstance(event, dict) and event.get("kind") == probe.DONE and not item.done:
                 item.done, item.done_at = True, time.monotonic()
+                seconds = event.get("seconds")
+                item.seconds = float(seconds) if isinstance(seconds, (int, float)) else None
+            elif isinstance(event, dict) and event.get("kind") == probe.READS and item.done:
+                item.reads = FolderReads.from_json(event.get("reads"))  # (After ``done``: GT-27.)
+                item.reads_said = True
 
     @pyqtSlot()
     def _poll(self) -> None:
@@ -243,8 +346,13 @@ class FolderProbes(QObject):
                 continue
             if item.done:
                 if now - item.done_at > PROBE_EXIT_SECONDS:
-                    logging.warning("Script folder %s: HeLab's test import finished but its process didn't exit "
-                                    "within %g s; ended", item.folder, PROBE_EXIT_SECONDS)
+                    if item.reads_said:
+                        logging.warning("Script folder %s: HeLab's test import finished but its process didn't "
+                                        "exit within %g s; ended", item.folder, PROBE_EXIT_SECONDS)
+                    else:  # (Still listing and statting the folder for HeLab's import, a slow share: GT-31.)
+                        logging.warning("Script folder %s: HeLab's test import finished but was still reading the "
+                                        "folder after %g s; ended (HeLab's import reads it itself)", item.folder,
+                                        PROBE_EXIT_SECONDS)
                     item.lingered = True
                     item.process.kill()  # (Passed all the same: ``finished`` answers.)
                 continue
@@ -301,11 +409,26 @@ class FolderProbes(QObject):
             return ""
 
     def _ended(self, item: _Probe, failure: Optional[ProbeFailure]) -> None:
+        now = time.time()
+        activity.record(activity.Finished(
+            f"probe:{item.folder}:{item.started}", "scripts", "Test-import scripts", item.folder, now,
+            "ok" if failure is None else "failed", "" if failure is None else failure.reason,
+            now - (time.monotonic() - item.started) if item.started else None,
+            route=activity.Route("probe", path=item.folder),
+            details=(failure.details,) if failure is not None and failure.details else ()))
         if item.process is not None:
             self._running.pop(id(item.process), None)
             if not sip.isdeleted(item.process):
                 item.process.deleteLater()
         shutil.rmtree(item.output, ignore_errors=True)
+        if failure is None and item.reads is not None:
+            self._reads[os.path.normcase(item.folder)] = item.reads
+        else:
+            self._reads.pop(os.path.normcase(item.folder), None)
+        if failure is None and item.seconds is not None:
+            self._seconds[os.path.normcase(item.folder)] = item.seconds
+        else:
+            self._seconds.pop(os.path.normcase(item.folder), None)
         for round_ in list(self._rounds):
             answers, waiting, answer = round_
             if item.folder in waiting:
@@ -323,9 +446,11 @@ class TreePanelWidget(QWidget):
     """The Scripts panel: a group selector, Load Scripts… and the selected group's scripts, each
     with up to two run buttons (its first actions).
 
-    Groups are each script's metadata group: HeLab's bundled analyses ("Basic plots v1",
-    ``helab.scripts.standard.group``; "DLD Front Panel Port", ``helab.scripts.dld.group``) and
-    those of scripts loaded from a folder (``ScriptsManager``).
+    Groups are each script's metadata group: HeLab's bundled analyses ("Basic plots v2" and "Basic
+    plots v1", ``helab.scripts.standard_v2.group`` and ``helab.scripts.standard.group``, listed as one
+    entry, "Basic Plots", with a version node each in the tree, LR-12; "DLD Front Panel Port",
+    ``helab.scripts.dld.group``) and those of scripts loaded from a folder (``ScriptsManager``). The
+    selector lists each entry once, and its popup fits its longest entry (``fit_popup``).
 
     ``plotsChanged`` says when a plot opened or closed (the plots to reopen at start are recorded
     then, helab/views/plots/arrangement.py).
@@ -362,7 +487,13 @@ class TreePanelWidget(QWidget):
         self.workspace = workspace  # The plot area new plots open in.
         self.script_manager = ScriptsManager()
         
-        self.groups: List[str] = []  # As the group selector lists them.
+        self.groups: List[str] = []  # As the group selector lists them (a family once: ``FAMILIES``).
+        # The family version nodes the user opened or closed this session (family, node label) -> expanded.
+        self._expanded: Dict[Tuple[str, str], bool] = {}
+        self._listing = False  # The tree is being filled: its expansions are HeLab's, not the user's.
+        # LR-2: the listed Plot buttons by script (script_id -> (button, script name, its description)).
+        self._plot_buttons: Dict[str, List[Tuple[QPushButton, str, str]]] = {}
+        self.plotsChanged.connect(self._show_open_plots)
 
         # Analysis instance tracking
         self._instance_counter = 0
@@ -379,8 +510,9 @@ class TreePanelWidget(QWidget):
         self.group_selector = identify(QComboBox(), "script_group", "Script group",
                                        "Choose which group's scripts are listed")
         self.group_selector.currentTextChanged.connect(self._on_group_changed)
-        controls_layout.addWidget(QLabel("Group:"))
-        controls_layout.addWidget(self.group_selector)
+        # No "Group:" label: in the panel's usual ~320 px it left the group's name cut to "Basic p" (the combo's
+        # name and tooltip say what it is). It takes the row's spare width.
+        controls_layout.addWidget(self.group_selector, 1)
 
         # Add script directory button; its menu: the remembered folders and auto-reload.
         self.load_dir_button = identify(QToolButton(), "load_scripts", "Load Scripts...",
@@ -410,7 +542,6 @@ class TreePanelWidget(QWidget):
         for button in (self.load_dir_button, self.reload_button):
             button.setMinimumWidth(button.fontMetrics().horizontalAdvance(button.text()) + 8)
 
-        controls_layout.addStretch()
         self.panel_layout_right_bottom.addLayout(controls_layout)
         # One line, only when remembered folders weren't loaded at start (the folders and why: its tooltip).
         self.start_note = identify(ElidedLabel(), "scripts_start_note")
@@ -425,7 +556,10 @@ class TreePanelWidget(QWidget):
 
         # Tree list widget
         self.tree_widget = identify(QTreeWidget(), "scripts", "Scripts", "The group's scripts and their run buttons")
-        self.tree_widget.setHeaderLabels(["Script", "Run", "Run"])
+        self.tree_widget.itemExpanded.connect(self._node_expanded)
+        self.tree_widget.itemCollapsed.connect(self._node_collapsed)
+        # One "Run" heading over the run buttons (a second column only shows for a script with two).
+        self.tree_widget.setHeaderLabels(["Script", "Run", ""])
         self.tree_widget.setColumnCount(3)
         header = self.tree_widget.header()
         if header:
@@ -433,8 +567,8 @@ class TreePanelWidget(QWidget):
             header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
             header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
             header.setStretchLastSection(False)
-            self.tree_widget.setColumnWidth(1, 100)
-            self.tree_widget.setColumnWidth(2, 100)
+            self.tree_widget.setColumnWidth(1, RUN_COLUMN_WIDTH)
+            self.tree_widget.setColumnWidth(2, RUN_COLUMN_WIDTH)
 
         # Add tree widget to the layout
         self.panel_layout_right_bottom.addWidget(self.tree_widget)
@@ -488,8 +622,10 @@ class TreePanelWidget(QWidget):
         logging.info(f"TreePanelWidget initialized. {type(self.parent()) = }")
 
     def _load_default_scripts(self) -> None:
-        """Register HeLab's bundled analyses (``helab.scripts.standard``, then the DLD front panel port, ``helab.scripts.dld``) and show the first group."""
-        for module in (*standard.MODULES, *dld.MODULES):
+        """Register HeLab's bundled analyses (Basic plots v2, ``helab.scripts.standard_v2``, and v1,
+        ``helab.scripts.standard``, shown as one entry, "Basic Plots"; then the DLD front panel port,
+        ``helab.scripts.dld``) and show the first group."""
+        for module in (*standard_v2.MODULES, *standard.MODULES, *dld.MODULES):
             try:
                 self.script_manager.load_module(module)
             except Exception as e:
@@ -511,12 +647,7 @@ class TreePanelWidget(QWidget):
         - Logs any errors that occur during script loading
         - Maintains UI state even if script loading fails
         """
-        dir_path = QFileDialog.getExistingDirectory(
-            self,
-            "Select Script Directory",
-            os.path.expanduser("~"),
-            QFileDialog.Option.ShowDirsOnly
-        )
+        dir_path = choose_folder(self, "Select Script Directory")  # (Qt's own dialog: Q~4.)
         
         if dir_path:
             self.add_folder(dir_path)
@@ -554,12 +685,21 @@ class TreePanelWidget(QWidget):
 
     def _restored(self, chosen: List[str], answers: Dict[str, Optional[ProbeFailure]]) -> None:
         """The start's folders tested: those whose test import finished load, in the remembered order; the
-        others wait for Reload with the reason (Q49.3 (b))."""
+        others wait for Reload with the reason (Q49.3 (b)), as does one whose test import took over
+        ``SLOW_START_SECONDS`` (Q~2): "takes N s to import"."""
         for folder in chosen:
             if not self._is_remembered(folder):
                 continue  # (Removed from the list while it was tested.)
             failure = answers.get(folder)
-            if failure is None:
+            seconds = self._probes.import_seconds(folder)
+            if failure is None and seconds is not None and seconds > SLOW_START_SECONDS:
+                # Its import would hold the window about as long, at every start (Q~2, Tony 2026-11-10): Reload.
+                self._probe_failed.discard(folder)
+                self._probes.take_reads(folder)  # (Not used: stale by the Reload.)
+                self._skipped[folder] = f"takes {seconds:.1f} s to import"
+                logging.warning("Script folder %s not loaded at start: its import took %.1f s in HeLab's test "
+                                "import (over %g s)", folder, seconds, SLOW_START_SECONDS)
+            elif failure is None:
                 self._probe_failed.discard(folder)
                 self._load_folder(folder)
             else:
@@ -649,8 +789,10 @@ class TreePanelWidget(QWidget):
         own = stuck is None
         if own:
             self._mark(folder)
+        # (Its test import's reads, while fresh: the folder isn't listed, statted or hashed here again, GT-6.)
+        reads = self._probes.take_reads(folder)
         try:
-            loaded = self.script_manager.add_folder(folder)
+            loaded = self.script_manager.add_folder(folder, reads)
         except Exception:  # (Never expected: the manager keeps each file's failure. It stays listed.)
             logging.exception("Error loading scripts from %s", folder)
             loaded = False
@@ -662,7 +804,7 @@ class TreePanelWidget(QWidget):
             self._remote.add(folder)  # (Never watched: auto-reload stats only local folders.)
         else:
             self._remote.discard(folder)
-        self._stamps[folder] = self._stamp_of(folder)
+        self._stamps[folder] = self._stamp_of(folder, reads)
         self._stamped_at[folder] = time.time_ns()
         return loaded
 
@@ -684,9 +826,12 @@ class TreePanelWidget(QWidget):
         except OSError:
             logging.exception("The script loading marker couldn't be removed")
 
-    def _stamp_of(self, folder: str) -> Dict[str, Tuple[int, int]]:
+    def _stamp_of(self, folder: str, reads: Optional[FolderReads] = None) -> Dict[str, Tuple[int, int]]:
+        """Each watched file's (size, mtime); ``reads``: the folder's test import's, used while fresh."""
         manager = self.script_manager
-        return {file: (size, mtime) for file, size, mtime in manager.stamp(manager.watched_files(folder))}
+        fresh = reads if reads is not None and reads.fresh(folder) else None
+        return {file: (size, mtime)
+                for file, size, mtime in manager.stamp(manager.watched_files(folder, fresh), fresh)}
 
     def add_folder(self, folder: str) -> None:
         """Load Scripts…: a new folder is loaded and remembered; one loaded already reloads (its plots
@@ -791,6 +936,21 @@ class TreePanelWidget(QWidget):
         code with the folder's other plots (``_adopt``)."""
         if self._folder_key(instance) in {os.path.normcase(folder) for folder in self._round | self._pending}:
             instance.hold_for_reload()
+
+    def probe_activity(self) -> List[Tuple[str, str, Optional[float]]]:
+        """The script folders' test imports running or queued (``FolderProbes.activity``)."""
+        return self._probes.activity()
+
+    @staticmethod
+    def probe_limits() -> Tuple[float, float]:
+        """A test import's time limits: to start, and to import once started (the Activity window says them)."""
+        return PROBE_START_SECONDS, PROBE_SECONDS
+
+    def reload_waiting(self) -> Tuple[List[str], int]:
+        """A reload waiting (the Activity window): its folders, and the runs of their scripts it waits for
+        to end (0: none, or it waits for a round of test imports). Memory only."""
+        folders = sorted(self._pending)
+        return folders, (self._busy(self._pending) if folders else 0)
 
     @pyqtSlot()
     def _reload_clicked(self) -> None:
@@ -1132,32 +1292,21 @@ class TreePanelWidget(QWidget):
         return box
 
     def _update_groups(self) -> None:
-        """Update the group selector with available groups.
-        
-        This method manages the UI state when groups are added or removed:
-        1. Preserves the current selection if possible
-        2. Updates the dropdown with all available groups
-        3. Attempts to restore the previous selection
-        4. Falls back to first item if previous selection is gone
-        5. Clears the tree widget if no groups are available
-        
-        This provides a smooth transition when the available groups change,
-        maintaining user selection when possible while ensuring the UI
-        stays in a valid state.
-        """
+        """The selector's entries from the groups loaded, each once (a family's groups as one entry,
+        ``FAMILIES``), keeping the entry shown if it is still there, else the first; no groups: an empty
+        tree (with the load errors). The popup fits its longest entry (``fit_popup``)."""
         current = self.group_selector.currentText()
-        groups = self.script_manager.get_groups()
-        self.groups = list(groups)  # Known before the selector lists them (it selects one at once).
+        entries: List[str] = []
+        for group in self.script_manager.get_groups():
+            if (entry := entry_of(group)) not in entries:
+                entries.append(entry)
+        self.groups = entries  # Known before the selector lists them (it selects one at once).
         self.group_selector.clear()
-        if groups:
-            self.group_selector.addItems(groups)
-            
-            # Try to restore previous selection
+        if entries:
+            self.group_selector.addItems(entries)
+            fit_popup(self.group_selector)
             index = self.group_selector.findText(current)
-            if index >= 0:
-                self.group_selector.setCurrentIndex(index)
-            else:
-                self.group_selector.setCurrentIndex(0)
+            self.group_selector.setCurrentIndex(index if index >= 0 else 0)
         else:
             self.tree_widget.clear()
             self._show_errors()
@@ -1171,25 +1320,38 @@ class TreePanelWidget(QWidget):
                 logging.error(f"Unknown group: {group_name}")
 
     def _load_current_group(self) -> None:
-        """Load the currently selected group's scripts into the tree widget.
-        
-        1. Loads script metadata from ScriptsManager
-        2. Creates script class instances
-        3. Sets up action buttons for each script
-        4. Handles errors by displaying them in red
-        
-        The loaded scripts appear as child items under their group in the tree,
-        with up to two action buttons for each script.
-        """
+        """List the selector's entry in the tree: a top-level node per group (``nodes_of``: a family's
+        version nodes, newest first, only the newest expanded unless the user opened or closed one this
+        session; any other group, one node, expanded), each with its scripts and their run buttons (up to
+        two; a script that fails to make its actions is listed in red), then the load errors."""
         group_name = self.group_selector.currentText()
         if not group_name or group_name not in self.groups:
             return
 
-        self.tree_widget.clear()
-        group_item = QTreeWidgetItem(self.tree_widget, [group_name])
-        group_item.setFirstColumnSpanned(True)
+        self._listing = True
+        try:
+            self.tree_widget.clear()
+            self._plot_buttons = {}
+            nodes = nodes_of(group_name, self.script_manager.get_groups())
+            for index, node in enumerate(nodes):
+                # A family's newest version opens (or as the user left it this session); other groups open.
+                family = is_family(group_name)
+                self._list_node(group_name, node, expanded=self._expanded.get((group_name, node.label), index == 0)
+                                if family else True)
+            self._show_open_plots()  # (Fits the run columns.)
+            self._show_errors()
+        finally:
+            self._listing = False
 
-        for metadata in self.script_manager.get_scripts_in_group(group_name):
+    def _list_node(self, entry: str, node: Node, expanded: bool) -> None:
+        """One top-level node of the tree: its group's scripts with their run buttons."""
+        group_item = QTreeWidgetItem(self.tree_widget, [node.label])
+        group_item.setFirstColumnSpanned(True)
+        group_item.setData(0, Qt.ItemDataRole.UserRole + 1, entry)
+        if node.tooltip:
+            group_item.setToolTip(0, node.tooltip)
+        version = f" ({node.label})" if node.older else ""
+        for metadata in self.script_manager.get_scripts_in_group(node.group):
             script_class = self.script_manager.get_script(metadata.script_id)
             if script_class:
                 try:
@@ -1200,18 +1362,73 @@ class TreePanelWidget(QWidget):
                     item.setToolTip(0, f"{metadata.description}\n{metadata.identity().text()}")
                     for column, action in enumerate(actions[:2], start=1):
                         button = self.create_button(action, self._action_callback(metadata, script, action))
-                        # "Plot Counts per shot", its ID from the script's analysis ID (not its name).
+                        # "Plot Counts per shot", its ID from the script's analysis ID (not its name); an older
+                        # version of a family names its version: "Plot Counts per shot (v1)".
+                        description = f"Run {metadata.name} on this tab's loaded data"
                         identify(button, f"run_{id_part(metadata.identity().analysis_id)}_{id_part(action)}",
-                                 f"{action} {metadata.name}", f"Run {metadata.name} on this tab's loaded data")
+                                 f"{action} {metadata.name}{version}", description)
                         self.tree_widget.setItemWidget(item, column, button)
+                        if column == 1 and action == PLOT_ACTION:
+                            self._plot_buttons.setdefault(metadata.script_id, []).append(
+                                (button, metadata.name, description))
                 except Exception as e:
                     logging.error(f"Error loading script {metadata.name}: {e}")
                     error_item = QTreeWidgetItem(group_item, [f"{metadata.name} (Error)"])
                     error_item.setForeground(0, Qt.GlobalColor.red)
                     error_item.setToolTip(0, f"{type(e).__name__}: {e}")
+        group_item.setExpanded(expanded)
 
-        group_item.setExpanded(True)
-        self._show_errors()
+    def _node_state(self, item: QTreeWidgetItem, expanded: bool) -> None:
+        """The user opened or closed a family's version node: kept for the session (memory only)."""
+        entry = item.data(0, Qt.ItemDataRole.UserRole + 1)
+        if not self._listing and item.parent() is None and isinstance(entry, str) and is_family(entry):
+            self._expanded[(entry, item.text(0))] = expanded
+
+    @pyqtSlot(QTreeWidgetItem)
+    def _node_expanded(self, item: QTreeWidgetItem) -> None:
+        self._node_state(item, True)
+
+    @pyqtSlot(QTreeWidgetItem)
+    def _node_collapsed(self, item: QTreeWidgetItem) -> None:
+        self._node_state(item, False)
+
+    @pyqtSlot()
+    def _show_open_plots(self) -> None:
+        """LR-2: a script's Plot button reads ``NEW_PLOT_TEXT`` while a plot of it is open, its tooltip
+        saying how many ("Open another Counts per shot plot (1 open)"); "Plot" again once none is. Its
+        accessible name stays ("Plot Counts per shot"), so runners and the Debug menu still find it."""
+        counts: Dict[str, int] = {}
+        for instance in self.instances():
+            counts[instance.metadata.script_id] = counts.get(instance.metadata.script_id, 0) + 1
+        for script_id, buttons in self._plot_buttons.items():
+            for button, name, description in buttons:
+                if sip.isdeleted(button):
+                    continue
+                count = counts.get(script_id, 0)
+                button.setText(NEW_PLOT_TEXT if count else PLOT_ACTION)
+                text = f"Open another {name} plot ({count:,} open)" if count else description
+                button.setToolTip(text)
+                button.setAccessibleDescription(text)
+        self._fit_run_columns()
+
+    def _fit_run_columns(self) -> None:
+        """The run columns as wide as their buttons, the second hidden when no script has a second action,
+        so the scripts' names get the rest (they were cut to "3D scatt…" beside an empty column)."""
+        widths = {1: 0, 2: 0}
+        root = self.tree_widget.invisibleRootItem()
+        groups = [root.child(i) for i in range(root.childCount())] if root is not None else []
+        for group in groups:
+            if group is None:
+                continue
+            for index in range(group.childCount()):
+                item = group.child(index)
+                for column in widths:
+                    widget = self.tree_widget.itemWidget(item, column) if item is not None else None
+                    if widget is not None:
+                        widths[column] = max(widths[column], widget.sizeHint().width())
+        for column, width in widths.items():
+            self.tree_widget.setColumnHidden(column, column == 2 and not width)
+            self.tree_widget.setColumnWidth(column, max(width, RUN_COLUMN_WIDTH) + 4)
 
     def _action_callback(self, metadata: ScriptMetadata, script: Any, action: str) -> Callable[[], None]:
         if isinstance(script, DatasetAnalysis):

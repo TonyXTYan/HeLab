@@ -12,8 +12,10 @@ from typing import Any, Callable, Iterator, Mapping
 
 import numpy as np
 import numpy.typing as npt
-from PyQt6.QtCore import QEvent, QObject, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRect, Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QCursor, QDesktopServices, QFontMetrics, QIcon, QPainter, QPalette, QPen, QResizeEvent
+from PyQt6 import sip
+from PyQt6.QtCore import QEvent, QMargins, QObject, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRect, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import (QColor, QCursor, QFontMetrics, QIcon, QKeySequence, QPainter, QPalette, QPen,
+                         QResizeEvent)
 from PyQt6.QtWidgets import (QApplication, QMessageBox, QHBoxLayout, QLineEdit, QMenu, QPushButton, QStyledItemDelegate, QStyleOptionViewItem, QToolTip, QTreeView, QInputDialog,
                              QStyle, QToolButton, QVBoxLayout, QWidget, QSizePolicy)
 from helab.models.SnapshotFileSystemModel import FolderNode, SnapshotFileSystemModel
@@ -21,7 +23,7 @@ from helab.models.StatusReport import StatusReport
 from helab.resources.icons import CHECK_COLOR, LOAD_COLOR, StatusIcons
 from helab.utils.accessible import identify, identify_buttons
 from helab.utils.io_service import IORequest
-from helab.utils import large_folder, txy_sources
+from helab.utils import file_manager, gui_delivery, large_folder, txy_sources
 from helab.utils.store_v4 import DIRNAME as STORE_V4_DIRNAME
 from helab.utils.colours import AMBER as AMBER  # Shared; the views import it from here too.
 from helab.utils import folder_cache
@@ -36,8 +38,9 @@ from helab.utils.cache_freshness import CacheFreshness, data_as_of, freshness_to
 from helab.utils.scan_history import history_tooltip
 from helab.views.ElidedLabel import ElidedLabel
 from helab.views.explorer_convert import ExplorerConverter
-from helab.views.explorer_live import ARM_AUTO_CONVERT, LiveController, LiveSession
-from helab.views.explorer_text import large_text, plural
+from helab.views.explorer_live import ARM_AUTO_CONVERT, LiveController, LiveSession, live_brief
+from helab.views import tooltips
+from helab.views.explorer_text import large_text, middle, plural
 
 # Where a load's data came from, as the cache summary and Folder details name it.
 LOAD_ORIGINS = {"disk": "disk cache", "files": "TXY files", "memory": "memory"}
@@ -63,6 +66,8 @@ LARGE_TOOLTIP = ("Automatic loads skip folders larger than the RAM budget or 10%
 REFUSED_TOOLTIP = "Folders larger than 30% of RAM are never loaded."
 # The user's choice for a folder (S10): selecting it loads nothing.
 AUTO_LOAD_OFF = "Auto-load off for this folder"
+# File › Folder info…'s shortcut (Q64.2: ⌘I on macOS, Ctrl+I elsewhere; Finder's Get Info).
+FOLDER_INFO_SHORTCUT = "Ctrl+I"
 # A folder's own TXY source or cache policy (caching v2 stage 2): following the global one.
 FOLDER_CHOICE_GLOBAL = "As Settings (every folder)"
 AUTO_LOAD_OFF_TOOLTIP = ("Load this folder now. You chose not to load it automatically "
@@ -180,6 +185,12 @@ class ScanDelegate(QStyledItemDelegate):
             painter.restore()
 
 
+# The Live line's text while Live is off.
+LIVE_OFF_TEXT = "Live updates off"
+# The least of the Live line Auto-convert leaves beside it; narrower, Auto-convert takes a line of its own (LR-3).
+LIVE_LINE_LEAST = "Live…"
+
+
 class FolderExplorer(QWidget):
     rootPathChanged = pyqtSignal(str)
     selectionPathChanged = pyqtSignal(str)
@@ -190,6 +201,7 @@ class FolderExplorer(QWidget):
     reviewRootRequested = pyqtSignal(str)  # A pending location: Same folder or a copy?
     # Live turned on or off, or stopped by an error (the toolbar's Live action follows).
     liveChanged = pyqtSignal()
+    folderInfoRequested = pyqtSignal(str)  # Right-click › Folder info… (Q64.1): the folder.
     DWELL_MS = 3000
     # Finish and Cancel modes: while loads are busy (running, queued or stopping, or one started
     # moments ago), an automatic load waits until the selection has stayed this long, plus
@@ -258,6 +270,11 @@ class FolderExplorer(QWidget):
         self._allowing: str | None = None
         # Bumped by Cancel: a large-folder question scheduled before it is dropped.
         self._cancel_count = 0
+        # Folders whose large-folder question waits for a helper's or a job's delivery to return (GT-1).
+        self._large_asks: set[str] = set()
+        # Folders whose large-folder question isn't asked: a conversion's end asked for their load (Q~5, Tony
+        # 2026-11-10), with nobody necessarily there. "Load anyway…" shows instead, until the user asks for a load.
+        self._quiet_large: set[str] = set()
         # The latest helper stop for being large, per folder: (estimate, when, what was in RAM).
         self._large_stops: dict[str, tuple[int, float, tuple[str, int, int] | None]] = {}
         # Replaceable in tests; None asks with LargeFolderDialog. (Not a bound method: that
@@ -334,7 +351,7 @@ class FolderExplorer(QWidget):
         # _fit_selected_label sets its width; the counts label takes the rest of the line.
         self.selected_folder_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.folder_cache_label = identify(ElidedLabel("Cache not checked", self.summary_widget), "summary_cache")
-        self.folder_freshness_label = identify(ElidedLabel("Live updates off", self.summary_widget),
+        self.folder_freshness_label = identify(ElidedLabel(LIVE_OFF_TEXT, self.summary_widget),
                                                "summary_freshness")
         # At the Live line's end (Q6.8): auto-convert on or off while Live is on, armed before it starts; its menu.
         self.live_row = QWidget(self.summary_widget)
@@ -440,6 +457,18 @@ class FolderExplorer(QWidget):
         live_layout.addWidget(self.folder_freshness_label, 1)
         live_layout.addWidget(self.auto_convert_button)
         summary_layout.addWidget(self.live_row)
+        # Auto-convert's line when the Live line is too tight for it (``_fit_live_row``): the summary then
+        # has four lines, else its fixed three (LR-3, Tony 2026-11-05).
+        self.convert_row = QWidget(self.summary_widget)
+        self.convert_row.setFixedHeight(line_height)
+        convert_layout = QHBoxLayout(self.convert_row)
+        convert_layout.setContentsMargins(0, 0, 0, 0)
+        convert_layout.addStretch(1)
+        summary_layout.addWidget(self.convert_row)
+        self.convert_row.hide()
+        self.live_row.installEventFilter(self)  # (Its resizes re-fit Auto-convert: ``_fit_live_row``.)
+        self.live_fit = ""  # ``_fit_live_row``'s last measure
+        self._summary_line = line_height
         self.summary_widget.setFixedHeight(3 * line_height)
         self.summary_widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         layout = QVBoxLayout(self)
@@ -609,6 +638,10 @@ class FolderExplorer(QWidget):
             if not self.load_to_ram_cache(path, dwell=False) and not (self.loading and self._load_path == path):
                 self._unchecked_path = unchecked  # Nothing will check it (e.g. auto-load is off).
 
+    def retry(self) -> None:
+        """The tab's Retry (the Activity window's, for the tab's selected folder)."""
+        self._retry()
+
     def _retry(self) -> None:
         if self.live is not None:
             self.resume_live()
@@ -671,6 +704,8 @@ class FolderExplorer(QWidget):
         if (index.isValid() and index.parent() == top_left.parent()
                 and top_left.row() <= index.row() <= bottom_right.row()):
             text = index.data(Qt.ItemDataRole.ToolTipRole)
+            if isinstance(text, str) and tooltips.needs_wrap(text, metrics := QFontMetrics(QToolTip.font())):
+                text = tooltips.wrap_tip(text, metrics)  # (As the app's filter shows it: LR-3.)
             if isinstance(text, str) and text != QToolTip.text():
                 QToolTip.showText(QCursor.pos(), text, viewport, self.tree.visualRect(index))
 
@@ -875,8 +910,12 @@ class FolderExplorer(QWidget):
         txy = node.txy_count if node else len((report.d_txy_shots if report else None) or [])
         return self.model.cache.on_read_shots(path, raw, txy)
 
-    def load_to_ram_cache(self, path: str, *, dwell: bool = True, explicit: bool = False) -> bool:
-        """Show this folder's data, loading it as the tab's visible load."""
+    def load_to_ram_cache(self, path: str, *, dwell: bool = True, explicit: bool = False,
+                          ask_large: bool = True) -> bool:
+        """Show this folder's data, loading it as the tab's visible load. ``ask_large`` False: a large folder isn't
+        asked about but shows "Load anyway…" (a conversion's end asked for the load, Q~5)."""
+        if explicit:
+            (self._quiet_large.discard if ask_large else self._quiet_large.add)(path)
         try:
             return self._load_to_ram_cache(path, dwell, explicit)
         finally:
@@ -1035,7 +1074,13 @@ class FolderExplorer(QWidget):
         if not verdict or estimate is None:
             self._set_large(path, None)
             return False
-        if verdict == "large" and explicit and (self.confirm_large or self._confirm_large)(path, estimate):
+        if verdict == "large" and explicit and path in self._quiet_large:
+            pass  # (Not asked: "Load anyway…", Q~5.)
+        elif verdict == "large" and explicit and gui_delivery.current() is not None:
+            # Asked for from a helper's result (a conversion's end, Live at launch): the question waits until
+            # that delivery has returned, or its modal loop would stop every helper's I/O (GT-1).
+            self._ask_large_later(path)
+        elif verdict == "large" and explicit and (self.confirm_large or self._confirm_large)(path, estimate):
             self._allowing = path
             self._set_large(path, None)
             return False
@@ -1073,6 +1118,19 @@ class FolderExplorer(QWidget):
         self.model.cache.answer_mismatches([path], "load")
         self.queue_load(path)
 
+    def _ask_large_later(self, path: str) -> None:
+        if path in self._large_asks:
+            return
+        self._large_asks.add(path)
+        cancels, selected = self._cancel_count, path == self.selected_path_globally
+
+        def ask() -> None:
+            self._large_asks.discard(path)
+            if (not self.closed and cancels == self._cancel_count
+                    and selected == (path == self.selected_path_globally)):
+                self.queue_load(path)
+        gui_delivery.outside(ask)
+
     def _confirm_large(self, path: str, estimate: int) -> bool:
         from helab.views.LargeFolderDialog import confirm_large
         cache = self.model.cache
@@ -1084,7 +1142,7 @@ class FolderExplorer(QWidget):
         estimate, refused = int(event.get("estimate", 0)), bool(event.get("refused"))
         self._large_stops[path] = (estimate, time.time(), self._held_key(path))
         self._set_large(path, (estimate, refused))
-        if not refused and request.payload.get("deliberate"):
+        if not refused and request.payload.get("deliberate") and path not in self._quiet_large:
             # Asked for: ask about the size, then load again (unless cancelled meanwhile).
             cancels = self._cancel_count
             QTimer.singleShot(0, lambda: self._load_again(path, background, cancels))
@@ -1288,10 +1346,12 @@ class FolderExplorer(QWidget):
             self.loading = self.load_paused = False
             self.model.set_load_state(path, "")
 
-    def queue_load(self, path: str) -> bool:
-        """Explicit load: never cancels another load; runs now when idle, otherwise queues."""
+    def queue_load(self, path: str, *, ask_large: bool = True) -> bool:
+        """Explicit load: never cancels another load; runs now when idle, otherwise queues. ``ask_large`` False: a
+        large folder isn't asked about but shows "Load anyway…" (a conversion's end, Q~5)."""
         if path == self.selected_path_globally:
-            return self.load_to_ram_cache(path, dwell=False, explicit=True)
+            return self.load_to_ram_cache(path, dwell=False, explicit=True, ask_large=ask_large)
+        (self._quiet_large.discard if ask_large else self._quiet_large.add)(path)
         if self.model.cache.offline:
             return False  # Working offline: only the selected folder's cached data shows.
         if path in self._bg_paths or (self.loading and self._load_path == path):
@@ -1660,13 +1720,23 @@ class FolderExplorer(QWidget):
         return f"{byte_rate(rates[0])} · {files} files/s"
 
     @property
+    def activity_folder(self) -> str:
+        """The folder the status bar's phrase names when it shortened its name (``middle``), for the
+        tooltip; "" otherwise."""
+        path = self.live.path if self.live is not None else self._load_path if self.loading and self._load_path else ""
+        name = os.path.basename(path.rstrip(os.sep)) or path
+        return path if path and middle(name) != name else ""
+
+    @property
     def activity_brief(self) -> str:
         """This tab's most important activity in a few words, for the main status bar."""
+        # A long folder name is shortened in the middle, so what follows it stays in view (LR-3); the
+        # tooltip has the whole path.
         if self.live is not None:
-            name = os.path.basename(self.live.path.rstrip(os.sep)) or self.live.path
-            return f"Live stopped: {name}" if self.live.error else f"Live {name} · {plural(self.live.new, 'new shot')}"
+            name = middle(os.path.basename(self.live.path.rstrip(os.sep)) or self.live.path)
+            return f"Live stopped: {name}" if self.live.error else live_brief(self.live, name)
         if self.loading and self._load_path:
-            name = os.path.basename(self._load_path.rstrip(os.sep)) or self._load_path
+            name = middle(os.path.basename(self._load_path.rstrip(os.sep)) or self._load_path)
             if self.load_queued:
                 return f"Queued {name}"
             parts = [f"{self.load_verb} {name}"]
@@ -1990,6 +2060,7 @@ class FolderExplorer(QWidget):
         shown = bool(path) and (watching or self.live is None)
         if button.isHidden() == shown:
             button.setVisible(shown)
+            self._fit_live_row()
         on = self.live_control.auto_converting(path) if watching else self.live_control.auto_convert_armed(path)
         if button.isChecked() != on:
             button.setChecked(on)
@@ -2030,6 +2101,46 @@ class FolderExplorer(QWidget):
     def resizeEvent(self, a0: QResizeEvent | None) -> None:
         super().resizeEvent(a0)
         self._fit_selected_label()
+        self._fit_live_row()
+
+    def _fit_live_row(self) -> None:
+        """Auto-convert on the Live line while the line has room for it beside "Live…" (the line's text
+        elides, whole in its tooltip); at a tighter width on a line of its own, its text whole (LR-3: it was
+        cut at a narrow panel)."""
+        if not self.isVisible():
+            return  # (Not laid out yet: its rows have Qt's default size. Laid out, the Live line's resize fits it.)
+        button = self.auto_convert_button
+        # The Live line's width: the tab's, less the summary's margin (its own may not be laid out yet).
+        margins = self.summary_widget.contentsMargins()
+        layout = self.summary_widget.layout()
+        if layout is not None:
+            inner = layout.contentsMargins()
+            margins = QMargins(margins.left() + inner.left(), 0, margins.right() + inner.right(), 0)
+        room = self.width() - margins.left() - margins.right()
+        need = button.width() + 4 + self.folder_freshness_label.fontMetrics().horizontalAdvance(LIVE_LINE_LEAST)
+        # A line of its own only while it is shown on a shown Live line that can't hold it.
+        tight = not button.isHidden() and not self.live_row.isHidden() and room < need
+        # What it measured, for a test's message (fonts differ by OS) and the log.
+        self.live_fit = (f"tab {self.width()} px, Live line {self.live_row.width()} px, room {room}, need {need} "
+                         f"(Auto-convert {button.width()} px, hint {button.sizeHint().width()}, "
+                         f"{'hidden' if button.isHidden() else 'shown'}), own line {'shown' if tight else 'hidden'}")
+        if tight == (not self.convert_row.isHidden()):
+            return
+        logging.debug(f"Summary: Auto-convert {'on a line of its own' if tight else 'on the Live line'}: {self.live_fit}")
+        hidden = button.isHidden()
+        live_layout, convert_layout = self.live_row.layout(), self.convert_row.layout()
+        assert isinstance(live_layout, QHBoxLayout) and isinstance(convert_layout, QHBoxLayout)
+        if tight:
+            live_layout.removeWidget(button)
+            button.setParent(self.convert_row)
+            convert_layout.insertWidget(0, button)
+        else:
+            convert_layout.removeWidget(button)
+            button.setParent(self.live_row)
+            live_layout.addWidget(button)
+        button.setVisible(not hidden)  # (A new parent hides it.)
+        self.convert_row.setVisible(tight)
+        self.summary_widget.setFixedHeight((4 if tight else 3) * self._summary_line)
 
     @staticmethod
     def _relative_age(seconds: float) -> str:
@@ -2112,6 +2223,10 @@ class FolderExplorer(QWidget):
         self._update_activity()
 
     def eventFilter(self, a0: QObject | None, a1: QEvent | None) -> bool:
+        if a0 is self.live_row:
+            if a1 is not None and a1.type() == QEvent.Type.Resize:
+                self._fit_live_row()  # (Its width once laid out, and every change: LR-3.)
+            return False
         if a1 and a1.type() in (QEvent.Type.Show, QEvent.Type.Resize):
             self._schedule_visible_checks()
         return super().eventFilter(a0, a1)
@@ -2270,13 +2385,18 @@ class FolderExplorer(QWidget):
         menu = QMenu(self)
         offline = self.model.cache.offline
         menu.addAction("Open folder", lambda: self.open_to_path(path))
-        reveal = menu.addAction("Open in File Manager", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(path)))
+        # (Detached: the shell's open on a share that went away would stall here, GT-9.)
+        reveal = menu.addAction("Open in File Manager", lambda: file_manager.show(path))
         if reveal and offline:
             reveal.setEnabled(False)  # A file manager would read the folder (and wake its share).
             reveal.setToolTip(OFFLINE_TOOLTIP)
         clipboard = QApplication.clipboard()
         if clipboard:
             menu.addAction("Copy Pathname", lambda: clipboard.setText(path))
+        info = menu.addAction("Folder info…", lambda: self.folderInfoRequested.emit(path))
+        if info:
+            info.setToolTip("Everything HeLab holds and knows about this folder (File › Folder info…, "
+                            f"{QKeySequence(FOLDER_INFO_SHORTCUT).toString(QKeySequence.SequenceFormat.NativeText)})")
         # One folder the user asked for: no timeout, with elapsed time and Cancel.
         retry = menu.addAction("Retry / Refresh", lambda: self.refresh_folder(path))
         if retry:
@@ -2502,7 +2622,7 @@ class FolderExplorer(QWidget):
         if self.report_flag_failure is not None:
             self.report_flag_failure(path, text)
         else:
-            QMessageBox.warning(self, "Folder constants not saved", text)
+            self._warn_outside("Folder constants not saved", text)
 
     def _ask_remove_cached(self, path: str, size: int | None) -> bool:
         name = os.path.basename(path.rstrip(os.sep)) or path
@@ -2571,7 +2691,14 @@ class FolderExplorer(QWidget):
         if self.report_flag_failure is not None:
             self.report_flag_failure(path, text)
         else:
-            QMessageBox.warning(self, "Folder setting not saved", text)
+            self._warn_outside("Folder setting not saved", text)
+
+    def _warn_outside(self, title: str, text: str) -> None:
+        """A warning about a helper's result, shown once its delivery has returned (GT-1)."""
+        def warn() -> None:
+            if not self.closed and not sip.isdeleted(self):
+                QMessageBox.warning(self, title, text)
+        gui_delivery.outside(warn)
 
     def reveal(self, path: str) -> None:
         """Show ``path`` (e.g. a load's folder): select its row if this tab has it, else open it."""

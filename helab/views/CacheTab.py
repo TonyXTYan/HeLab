@@ -13,11 +13,12 @@ import re
 import time
 from typing import Any, Callable, Mapping
 
-from PyQt6.QtCore import QSettings, Qt, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices, QValidator
+from PyQt6 import sip
+from PyQt6.QtCore import QSettings, Qt, pyqtSignal
+from PyQt6.QtGui import QValidator
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton,
-    QSpinBox, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
+    QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from helab.analysis.budget_core import RELEASE_SHARE
@@ -28,13 +29,17 @@ from helab.utils.constants import (
     read_disk_budget, cache_dir_refused, read_live_autosave, read_plot_auto_reload, read_ram_budget_steps, ram_step_bytes, ram_step_range,
     total_ram,
 )
-from helab.utils import folder_cache
+from helab.utils import file_manager, folder_cache, gui_delivery
 from helab.utils.folder_cache import FolderCache
 from helab.utils.number_format import byte_size, byte_unit
 from helab.utils.settings_defaults import CACHE_POLICY_SETTING, RESULT_REUSE_SETTING, read_setting
 from helab.utils.time_format import relative_age
+from helab.views.ElidedLabel import ElidedLabel
+from helab.views.gaps import COLUMN_GAP, ROW_SPACING
 
 DAY = 86400.0
+# The narrowest a purge row's name gets before it wraps, in characters.
+PURGE_NAME_CHARS = 28
 DEFAULT_PURGE_DAYS = 90
 # The rows of the disk cache, by record kind: label and button.
 # The cache policy's choices (caching v2, Q45.1), in the words S~6 proposed (Tony to confirm).
@@ -241,16 +246,31 @@ class CacheTab(QWidget):
         self.message = ""
         self.confirm: Callable[[str, str, str], bool] = self._confirm
 
-        layout = QVBoxLayout(self)
-        layout.setSpacing(2)
+        # The rows scroll when the Settings window is shorter than they are, so a short window never squeezes
+        # them (buttons and the policy box cut off, Tony 2026-11-04).
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        content = QWidget()
+        self.scroll_area.setWidget(content)
+        viewport = self.scroll_area.viewport()
+        if viewport is not None:
+            viewport.setAutoFillBackground(False)
+        content.setAutoFillBackground(False)
+        outer.addWidget(self.scroll_area)
+        layout = QVBoxLayout(content)
+        layout.setSpacing(ROW_SPACING)
         layout.addWidget(self._heading("Disk cache"))
-        location = QHBoxLayout()
-        self.location_label = QLabel()
+        location = self._row()
+        # Elided in the middle (the full path in its tooltip), so a long path never widens the tab past the window.
+        self.location_label = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
         self.location_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         location.addWidget(self.location_label, 1)
         self.open_button = QPushButton("Open")
-        self.open_button.clicked.connect(lambda: QDesktopServices.openUrl(
-            QUrl.fromLocalFile(str(folder_cache.store_options().get("directory", "")))))
+        self.open_button.clicked.connect(lambda: file_manager.show(str(folder_cache.store_options().get("directory", ""))))
         location.addWidget(self.open_button)
         self.show_location(refresh=False)
         layout.addLayout(location)
@@ -259,7 +279,7 @@ class CacheTab(QWidget):
             refused.setWordWrap(True)
             layout.addWidget(refused)
 
-        usage = QHBoxLayout()
+        usage = self._row()
         self.usage_label = QLabel("Checking…")
         usage.addWidget(self.usage_label)
         self.usage_bar = QProgressBar()
@@ -287,6 +307,7 @@ class CacheTab(QWidget):
 
         grid = QGridLayout()
         grid.setVerticalSpacing(0)
+        grid.setHorizontalSpacing(COLUMN_GAP)
         grid.setColumnStretch(1, 1)
         self.kind_labels: dict[str, QLabel] = {}
         self.kind_buttons: dict[str, QPushButton] = {}
@@ -347,7 +368,7 @@ class CacheTab(QWidget):
         grid.addWidget(self.policy_name, row + 3, 0)
         grid.addWidget(self.policy_combo, row + 3, 1, 1, 2)
         layout.addLayout(grid)
-        legacy = QHBoxLayout()
+        legacy = self._row()
         self.legacy_name = QLabel("Older cache (store-v3)")
         legacy.addWidget(self.legacy_name)
         self.legacy_label = QLabel("")
@@ -368,9 +389,10 @@ class CacheTab(QWidget):
             "On: a costly plot (Correlations, Release time) shows its result saved for the same data, script and "
             "settings at once instead of computing it again, and saves new ones; its source line says so. Off: "
             "plots compute every run and save nothing (saved results stay until cleared).")
-        layout.addWidget(self.result_reuse)
 
-        footer = QHBoxLayout()
+        # One row: the reuse switch, when the inventory was checked, Refresh and Clear all.
+        footer = self._row()
+        footer.addWidget(self.result_reuse)
         self.checked_label = QLabel("Checking…")
         footer.addWidget(self.checked_label, 1)
         self.refresh_button = QPushButton("Refresh")
@@ -382,7 +404,7 @@ class CacheTab(QWidget):
         layout.addLayout(footer)
 
         # The user's choices (S10): not part of Clear all, never removed to make room.
-        prefs = QHBoxLayout()
+        prefs = self._row()
         prefs.addWidget(QLabel("Folder preferences"))
         self.prefs_label = QLabel("Checking…")
         self.prefs_label.setToolTip("Folders you chose not to cache, not to auto-load, or to have HeLab's converted "
@@ -396,7 +418,7 @@ class CacheTab(QWidget):
 
         # HeLab's own TXY under the cache and temp folders (converted-txy/, Q27.5): not in the store, outside
         # the budget, removed only by this Clear (Q12.3), through a helper and each folder's index.
-        converted = QHBoxLayout()
+        converted = self._row()
         converted.addWidget(QLabel("HeLab's converted TXY"))
         self.converted_label = QLabel("Checking…")
         self.converted_label.setToolTip(CONVERTED_TIP)
@@ -407,9 +429,10 @@ class CacheTab(QWidget):
         layout.addLayout(converted)
 
         # Presets (helab/views/PresetsInspector.py): the user's too, kept by Clear all and purges.
-        presets = QHBoxLayout()
+        presets = self._row()
         presets.addWidget(QLabel("Presets"))
         self.presets_label = QLabel()
+        self.presets_label.setWordWrap(True)  # (Unwrapped, its summary held the tab past 800 px on Windows.)
         presets.addWidget(self.presets_label, 1)
         self.presets_button = QPushButton("Presets…")
         self.presets_button.setToolTip("The saved presets of plots and of folders with their plots: their values, "
@@ -422,7 +445,7 @@ class CacheTab(QWidget):
         self.presets_window: QWidget | None = None
 
         # Live (roadmaps/live-monitoring.md): new shots wait in RAM, then the folder is saved.
-        live = QHBoxLayout()
+        live = self._row()
         live.addWidget(QLabel("Live: save to the disk cache every"))
         self.live_autosave = QSpinBox()
         self.live_autosave.setRange(1, MAX_LIVE_AUTOSAVE)
@@ -439,6 +462,8 @@ class CacheTab(QWidget):
         layout.addWidget(self._heading("Remove old entries"))
         purges = QGridLayout()
         purges.setVerticalSpacing(0)
+        purges.setHorizontalSpacing(COLUMN_GAP)
+        purges.setColumnStretch(0, 3)  # (Names take most of the spare width, so they wrap only when it runs out.)
         purges.setColumnStretch(2, 1)
         # One row per purge by age (A47.4): store-v4 adds TXY data and raw pulses; Everything takes them all.
         self.purge_rows: dict[str, tuple[QLabel, QSpinBox, QLabel, QPushButton]] = {}
@@ -450,6 +475,9 @@ class CacheTab(QWidget):
                 ("results", "Cached analysis not shown in the last", self.purge_results),
                 ("all", "Everything not used, checked or shown in the last", self.purge_all))):
             name, days, estimate, button = QLabel(text), self._days(), QLabel(""), QPushButton("Remove…")
+            # A narrow window wraps the longest names instead of widening the tab (Windows: past 800 px).
+            name.setWordWrap(True)
+            name.setMinimumWidth(name.fontMetrics().horizontalAdvance("x" * PURGE_NAME_CHARS))
             button.clicked.connect(slot)
             self.purge_rows[kind] = (name, days, estimate, button)
             for column, widget in enumerate((name, days, estimate, button)):
@@ -464,12 +492,20 @@ class CacheTab(QWidget):
             for widget in self.purge_rows[kind]:
                 widget.setVisible(False)  # (store-v4 only: shown with its inventory.)
         layout.addLayout(purges)
-        self.include_failures = QCheckBox("Include scan failures (automatic checks will try those folders again)")
+        # The box and its note apart, the note wrapping: as one check box's text it held the tab at 900 px on
+        # Windows, past Settings' 800 px (CI 41785919415).
+        failures_row = self._row()
+        self.include_failures = QCheckBox("Include scan failures")
         self.include_failures.toggled.connect(self._show_estimates)
-        layout.addWidget(self.include_failures)
+        failures_row.addWidget(self.include_failures)
+        failures_note = QLabel("(automatic checks will try those folders again)")
+        failures_note.setWordWrap(True)
+        failures_note.setBuddy(self.include_failures)
+        failures_row.addWidget(failures_note, 1)
+        layout.addLayout(failures_row)
 
         layout.addWidget(self._heading("Memory"))
-        memory = QHBoxLayout()
+        memory = self._row()
         memory.addWidget(QLabel("RAM budget"))
         self.ram_budget = RamBudgetSpinBox(total_ram())
         self.ram_budget.setValue(read_ram_budget_steps(settings, self.ram_budget.total))
@@ -499,6 +535,13 @@ class CacheTab(QWidget):
         self.show_memory()
         self._update()
         self.refresh()
+
+    @staticmethod
+    def _row() -> QHBoxLayout:
+        """A row of the tab: a name, its value and its buttons, ``COLUMN_GAP`` apart."""
+        row = QHBoxLayout()
+        row.setSpacing(COLUMN_GAP)
+        return row
 
     @staticmethod
     def _heading(text: str) -> QLabel:
@@ -531,7 +574,8 @@ class CacheTab(QWidget):
             _, days, _, button = self.purge_rows[kind]
             identify(days, f"purge_{kind}_days", f"Remove {what} older than")
             identify(button, f"purge_{kind}", f"Remove old {what}…")
-        identify(self.include_failures, "purge_include_failures")
+        identify(self.include_failures, "purge_include_failures",
+                 "Include scan failures (automatic checks will try those folders again)")
         identify(self.ram_budget, "ram_budget_setting", "RAM budget")
         identify(self.plot_auto_reload, "plot_auto_reload")
 
@@ -605,6 +649,16 @@ class CacheTab(QWidget):
             self._update()
 
     def _on_done(self, owner: str, action: str, message: str) -> None:
+        asks = bool(owner) and owner == self._budget_job and not message and (
+            self._trim_plan is not None if self._planning is not None else self._too_full is not None)
+        if asks and gui_delivery.current() is not None:
+            # This end asks "Lower the disk cache budget?": not inside the helper's delivery, whose nested loop
+            # would stop every helper's events until answered (GT-24). The budget job has ended; nothing waits.
+            def later() -> None:
+                if not sip.isdeleted(self) and self.cache is not None:
+                    self._on_done(owner, action, message)
+            gui_delivery.outside(later)
+            return
         if owner == self._inventory_owner:
             self._inventory_owner = ""
             if message:

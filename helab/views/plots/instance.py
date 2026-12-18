@@ -2,17 +2,19 @@
 and Settings page, follows Live, and is released and reloaded for the RAM budget."""
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import os
+import re
 import time
 from dataclasses import replace
 from datetime import datetime
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, TYPE_CHECKING
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, TYPE_CHECKING
 from uuid import uuid4
 
 from PyQt6 import sip
-from PyQt6.QtCore import QObject, QSize, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QDynamicPropertyChangeEvent, QEvent, QObject, QSize, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import QDockWidget, QLabel, QPushButton, QTabWidget, QTreeWidgetItemIterator, QVBoxLayout, QWidget
 from pyqtgraph.parametertree import Parameter, ParameterTree
 
@@ -21,7 +23,8 @@ from helab.analysis.constant_layers import (changed_keys, describe_constants, so
                                            without_constants)
 from helab.analysis.physics import TABLE, ResolvedConstants
 from helab.analysis.budget import RamBudget
-from helab.analysis.budget_core import RELOAD_GRACE, Restored, hollow, restore, shots_list, view_buffers
+from helab.analysis.budget_core import (RELOAD_GRACE, Restored, estimate_over, estimate_text, hollow, restore,
+                                        shots_list, view_buffers)
 from helab.analysis.dataset_view import DatasetView, ViewKey, revise, view_of
 from helab.analysis.follow import FOLLOW, Follow, LivePolicy, changes, live_specs, policy_of, shots_text
 from helab.analysis.live_feed import LiveFeed
@@ -38,11 +41,14 @@ from helab.utils.constants import QDOCKWIDGET_STYLESHEET
 from helab.utils.folder_cache import Dataset, FolderCache, get_folder_cache, store_options
 from helab.utils.io_service import IORequest, get_io_service
 from helab.utils.number_format import byte_size
-from helab.utils import txy_sources
+from helab.utils import gui_delivery, txy_sources
 from helab.utils.ram_buffers import Buffers, arrays_in, buffers
 from helab.views.plots.cached_results import PENDING_NOTE, VERIFY_NOTE, CachedRuns
 from helab.views.plots.dock import AnalysisDock, release_figures
+from helab.views.plots.memory_row import MemoryRow
 from helab.views.plots.pictures import ReleasedPlot, snapshot
+from helab.views.ElidedLabel import ElidedLabel
+from helab.views.plots.plot_info import PlotInfo
 from helab.views.plots.txy_source import TxySourceRow, known_profiles, profile_by_tag
 from helab.views.txy_list import known_names
 if TYPE_CHECKING:
@@ -85,6 +91,36 @@ def identify_parameters(settings: QWidget) -> QWidget:
     return settings
 
 
+WARNING_MARK = re.compile(r"(?:^| · )⚠ (.+?)(?= · ⚠ |$)")
+
+
+def flags(text: str, listed: Sequence[str] = ()) -> List[str]:
+    """The warnings a run's description (``describe_run``, ``describe_result``: text) holds beyond ``listed``, the
+    run's warnings that come as lists (parameter warnings, constants' notes), which are taken out first: each other
+    "⚠ " mark is one warning, its text running to the next mark or the end, so a warning may hold " · "."""
+    for warning in listed:
+        text = text.replace(f"⚠ {warning}", "")
+    return WARNING_MARK.findall(text)
+
+
+# A script's hook on the GUI thread (``render``, ``update``, ``draw``, ``describe_*``, ``estimated_bytes``…) taking
+# longer than this is logged with its name: HeLab's window waits for it (GT-17).
+SLOW_HOOK_SECONDS = 0.5
+
+
+@contextlib.contextmanager
+def timed_hook(plot: str, script: object, hook: str) -> Iterator[None]:
+    """Log a warning naming ``plot``, its script's class and ``hook`` if the code inside takes over
+    ``SLOW_HOOK_SECONDS`` (it runs on the GUI thread)."""
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        took = time.monotonic() - started
+        if took > SLOW_HOOK_SECONDS:
+            logging.warning("%s: %s.%s took %.2f s on the GUI thread (HeLab's window waited for it)", plot,
+                            type(script).__qualname__, hook, took)
+
 class LinkedAnalysisInstance(QObject):
     """Manages a linked pair of dock widget and its page in the Settings panel.
     
@@ -124,6 +160,7 @@ class LinkedAnalysisInstance(QObject):
         dock.closed.connect(self.close)
         # A dock deleted unclosed (its window went) still ends the run and its connections.
         dock.destroyed.connect(self.close)
+        dock.installEventFilter(self)  # Its line relabelled reaches Plot info (``AnalysisInstance.eventFilter``).
         self.dock_widget = dock
         
     def setup_param_tab(self, param_tree: QWidget, title: str = "") -> None:
@@ -186,6 +223,14 @@ class AnalysisInstance(LinkedAnalysisInstance):
         self._given_cache = cache
         self.metadata, self.script, self.action = metadata, script, action
         self.runner = runner or get_analysis_runner()
+        # The memory warning row (``_memory_check``): the settings last under it, and what was last logged.
+        self.memory_row: Optional[MemoryRow] = None
+        self._memory_under: Optional[Dict[str, Any]] = None
+        self._memory_logged: Optional[str] = None
+        self._memory_timer = QTimer(self)
+        self._memory_timer.setSingleShot(True)
+        self._memory_timer.setInterval(0)
+        self._memory_timer.timeout.connect(self._memory_check)
         self.job_id = ""
         # The last result (whatever its state), and the completed one whose plot shows.
         self.result: Optional[AnalysisResult] = None
@@ -199,8 +244,10 @@ class AnalysisInstance(LinkedAnalysisInstance):
         self.policy = policy
         self.follow = Follow(view, self.policy)
         self.parameter_root: Optional[Parameter] = None
-        self.status_label = identify(QLabel(), "plot_status")
-        self.input_label = identify(QLabel(), "plot_input")
+        # One line each, elided, the full text in the tooltip (ElidedLabel, LR-3); the input line heads Plot info.
+        self.status_label = identify(ElidedLabel(), "plot_status")
+        self.input_label = identify(ElidedLabel(), "plot_input")
+        self.plot_info = PlotInfo(self.input_label)  # Closed; open or closed lasts as long as the plot (memory only).
         self.feed: Optional[LiveFeed] = workspace.live_feed if workspace is not None else None
         self._follow_timer = QTimer(self)
         self._follow_timer.setSingleShot(True)
@@ -320,6 +367,7 @@ class AnalysisInstance(LinkedAnalysisInstance):
             self.workspace.panel_right_top_plot_settings.plotShown.connect(self._plot_shown)
         if self.budget is not None:
             self.budget.add(self)
+            self.budget.changed.connect(self._memory_soon)
 
     def _fill_page(self, tab: QWidget) -> None:
         """The page's contents from the script's parameters, libraries and Live policy (again after a
@@ -339,12 +387,20 @@ class AnalysisInstance(LinkedAnalysisInstance):
         layout = tab.layout()
         assert isinstance(layout, QVBoxLayout)
         self.input_label.setToolTip(self.path)
-        layout.addWidget(self.input_label)
+        layout.addWidget(self.plot_info)
         self.txy_row = TxySourceRow(self.txy_list, self.set_txy_list, self._txy_context,
                                     keep=self.txy_keep, kept=self._keep_changed)
         layout.addWidget(self.txy_row)
         self._show_txy()
         layout.addWidget(identify_parameters(settings_widget(self.parameter_root, [*specs, *drawing, *live])), 1)
+        self.memory_row = MemoryRow()
+        self.memory_row.undo.clicked.connect(self._memory_undo)
+        self.memory_row.cancel.clicked.connect(self._memory_cancel)
+        self.memory_row.cancel.setEnabled(bool(self.job_id))
+        layout.addWidget(self.memory_row)
+        self._memory_under, self._memory_logged = None, None
+        self.parameter_root.sigTreeStateChanged.connect(self._memory_soon)
+        self._memory_check()
         self.rerun_button = identify(QPushButton("Rerun with these settings"), "plot_rerun")
         self.rerun_button.setEnabled(bool(specs))
         self.rerun_button.clicked.connect(self.run)
@@ -357,15 +413,89 @@ class AnalysisInstance(LinkedAnalysisInstance):
             layout.insertWidget(1, self.presets)
 
     def _empty_page(self) -> None:
-        """Take the page's contents out (its input and status lines stay, to be placed again)."""
+        """Take the page's contents out (its Plot info, with the input line, and its status line stay, to be
+        placed again)."""
         tab = self._page
         layout = tab.layout() if tab is not None and not sip.isdeleted(tab) else None
         while layout is not None and (item := layout.takeAt(0)) is not None:
             widget = item.widget()
-            if widget is not None and widget not in (self.input_label, self.status_label):
+            if widget is not None and widget not in (self.plot_info, self.status_label):
                 widget.hide()
                 widget.deleteLater()
-        self.parameter_root, self.txy_row, self.presets = None, None, None
+        self.parameter_root, self.txy_row, self.presets, self.memory_row = None, None, None, None
+
+    @property
+    def job_id(self) -> str:
+        """The run in flight ("" for none): the memory warning's Cancel follows it."""
+        return self._job_id
+
+    @job_id.setter
+    def job_id(self, value: str) -> None:
+        self._job_id = value
+        row = getattr(self, "memory_row", None)
+        if row is not None and not sip.isdeleted(row):
+            row.cancel.setEnabled(bool(value))
+
+    # The memory warning (``memory_row``)
+
+    def _ram_budget(self) -> int:
+        """HeLab's RAM budget in bytes, 0 when unknown (no plot area: tests of the plot alone)."""
+        return self.budget.cache.max_data_bytes if self.budget is not None else 0
+
+    def _memory_soon(self, *_: Any) -> None:
+        if not self.is_closed:
+            self._memory_timer.start()
+
+    def _memory_check(self) -> None:
+        """The row from the settings as set: shown while their estimate reaches the warning share of the RAM
+        budget (Undo back to the settings last under it), hidden otherwise; logged once per change of
+        settings."""
+        row = self.memory_row
+        if self.is_closed or row is None or sip.isdeleted(row) or self.parameter_root is None:
+            return
+        values = self.values()
+        estimate = self._hook("estimated_bytes", 0, values)
+        estimate = estimate if isinstance(estimate, int) and not isinstance(estimate, bool) else 0
+        budget = self._ram_budget()
+        if not estimate_over(estimate, budget):
+            self._memory_under, self._memory_logged = values, None
+            row.hide()
+            return
+        text = estimate_text(estimate, budget)
+        row.show_warning(text, self._memory_changes(values))
+        key = f"{budget}:{sorted(values.items())!r}"
+        if key != self._memory_logged:
+            self._memory_logged = key
+            logging.warning("%s (%s): %s; it still runs", self.name, self.instance_id, text)
+
+    def _memory_changes(self, values: Mapping[str, Any]) -> str:
+        """What Undo puts back: each setting changed since the settings last under the warning ("" for none)."""
+        under = self._memory_under
+        if under is None:
+            return ""
+        titles = {spec.name: spec.title for spec in self.script.parameters(self.action)}
+
+        def shown(value: Any) -> str:
+            return f"{value:,}" if isinstance(value, int) and not isinstance(value, bool) else str(value)
+        return "; ".join(f"{titles.get(name, name)} {shown(under[name])} (now {shown(value)})"
+                         for name, value in values.items() if name in under and under[name] != value)
+
+    @pyqtSlot()
+    def _memory_undo(self) -> None:
+        """The settings changed since they were last under the warning, put back."""
+        root, under = self.parameter_root, self._memory_under
+        if self.is_closed or root is None or under is None:
+            return
+        values = self.values()
+        for spec in self.script.parameters(self.action):
+            if spec.name in under and values.get(spec.name) != under[spec.name]:
+                parameter_of(root, spec).setValue(under[spec.name])
+        self._memory_check()
+
+    @pyqtSlot()
+    def _memory_cancel(self) -> None:
+        if not self.is_closed and self.job_id:
+            self._cancel_run()
 
     def values(self) -> Dict[str, Any]:
         """The analysis's parameters as set (not the plot's Live settings)."""
@@ -465,7 +595,8 @@ class AnalysisInstance(LinkedAnalysisInstance):
             # The source line's mark: this plot's runs are looked up and saved (``disk cache reuse on``).
             self.dock_widget.setProperty("plotReuse", cached)
         context = self.runner.prepare(self.script, self.metadata, self.action, view, values, constants,
-                                      owner=self.instance_id, live=live, to_cache=cached)
+                                      owner=self.instance_id, live=live, to_cache=cached,
+                                      ram_budget=self._ram_budget())
         waiting = cached and link is not None and link.start(context)
         if not waiting:
             try:
@@ -592,6 +723,11 @@ class AnalysisInstance(LinkedAnalysisInstance):
         # A slot (no PyQt proxy object): closing disconnects it at once, not at a later deletion.
         if self.is_closed or result.job_id != self.job_id:
             return
+        # Its render and update don't open a modal box (``gui_delivery.outside``, GT-1).
+        with gui_delivery.delivering("analysis"):
+            self._ended(result)
+
+    def _ended(self, result: AnalysisResult) -> None:
         if self._cached_link is not None:
             self._cached_link.finished(result)  # Saves a completed result packed for the disk cache.
         if result.packed is not None:
@@ -677,12 +813,15 @@ class AnalysisInstance(LinkedAnalysisInstance):
         if (self.shown is None or self.released is not None or drawn is None or sip.isdeleted(drawn)
                 or self._drawn_with != self.backend()):
             return None
-        return drawn if self.script.update(drawn, result) else None
+        with timed_hook(self.name, self.script, "update"):
+            updated = self.script.update(drawn, result)
+        return drawn if updated else None
 
     def _draw(self, result: AnalysisResult) -> QWidget:
         """``result``'s plot drawn anew, with the library chosen."""
         backend = self.backend()
-        content = self.script.draw(result, backend) if backend else self.script.render(result)
+        with timed_hook(self.name, self.script, f"draw ({backend})" if backend else "render"):
+            content = self.script.draw(result, backend) if backend else self.script.render(result)
         self._drawn_with = backend
         return content
 
@@ -715,7 +854,13 @@ class AnalysisInstance(LinkedAnalysisInstance):
         if self.workspace is not None:
             chosen, settings = self._hook("describe_run", ("", ""), result.parameters, self.view)
             record = describe(without_constants(specs), result.parameters, every=True)
-            if (constants := result.resolved_constants) is not None:
+            # What the run warns of, each in full (the dock's line counts them, "⚠ N", and its tooltip lists them):
+            # the lists as they come, then each other warning its descriptions hold (``flags``).
+            constants = result.resolved_constants
+            listed = [*(self._hook("parameter_warnings", [], result.parameters) if warnings else ()),
+                      *(constants.notes if constants is not None else ())]
+            flagged = [*listed, *flags(chosen, listed), *flags(settings, listed)]
+            if constants is not None:
                 # The constants not at their defaults (all of them, with origins, are in the record).
                 used = describe_constants(constants, result.constant_keys)
                 settings = " · ".join(filter(None, (settings, used and f"constants: {used}",
@@ -726,12 +871,14 @@ class AnalysisInstance(LinkedAnalysisInstance):
             if self._drawn_with:
                 record = f"{record}\nDrawn with {self._drawn_with}"
             if result.state == "completed":
-                settings = " · ".join(filter(None, (settings, self._hook("describe_result", "", result))))
+                described = self._hook("describe_result", "", result)
+                flagged.extend(flags(described, listed))
+                settings = " · ".join(filter(None, (settings, described)))
             if warnings:
                 settings = " · ".join(filter(None, (settings, f"⚠ {warnings}")))
                 record = f"{record}\nWarning: {warnings}"
             self.workspace.set_plot_result(self.dock_widget, content, result, settings, record, chosen, view,
-                                           not self.on_tab_choice())
+                                           not self.on_tab_choice(), list(dict.fromkeys(flagged)))  # (Once each.)
         elif self.dock_widget.widget() is not content:
             old = self.dock_widget.widget()
             self.dock_widget.setWidget(content)
@@ -743,7 +890,8 @@ class AnalysisInstance(LinkedAnalysisInstance):
         """The script's ``name`` hook for this action, or ``fallback`` if it raises (logged): these run
         in Qt slots, where an exception from a user's script would abort the app."""
         try:
-            return getattr(self.script, name)(self.action, *args)
+            with timed_hook(self.name, self.script, name):
+                return getattr(self.script, name)(self.action, *args)
         except Exception:
             logging.exception("%s of %s failed", name, self.name)
             return fallback
@@ -1422,9 +1570,11 @@ class AnalysisInstance(LinkedAnalysisInstance):
         else:
             self.input_label.setText(f"Input: {self._shown_key().short()}"
                                      + (" · following Live" if following else " (stays with this plot)"))
+        self.input_label.setToolTip(f"{self.input_label.text()}\n{self.path}")
         self._show_txy()
         dock, plots = self.dock_widget, self.workspace
         if dock is None or plots is None or sip.isdeleted(dock):
+            self._show_info()
             return
         dock.setProperty("plotFollow", self.follow_text())
         dock.setProperty("plotFollowing", following)
@@ -1434,6 +1584,37 @@ class AnalysisInstance(LinkedAnalysisInstance):
         plots.update_plot_source(dock)
         if self.param_tab is not None:
             plots.panel_right_top_plot_settings.set_title(dock, self._title())
+        self._show_info()
+
+    # Plot info (LR-4)
+
+    def _show_info(self) -> None:
+        """The Plot info section's lines (LR-4): the input in full, the dock's source line as shown
+        (``plotSourceText``, ``PlotWorkspace``), the shots, analysis and saved-result mark (``plotSourceDetail``),
+        the settings in short (``plotSourceSettings``), the data's TXY and the record (memory only)."""
+        dock = self.dock_widget
+        alive = dock is not None and not sip.isdeleted(dock)
+
+        def text(name: str) -> str:
+            value = dock.property(name) if dock is not None and alive else None
+            return value if isinstance(value, str) else ""
+        view = self._shown_view or self.view
+        record = text("plotSourceRecord")
+        # The record's first line, the analysis, is in the detail; its next, "Input: <path> · revision N", names
+        # the folder in full (before a result, the path is given here).
+        lines = [text("plotSourceText"), text("plotSourceDetail"), text("plotSourceSettings"),
+                 view.txy_text() if not self.waiting() else "",  # ("TXY: External", "TXY: 3 HeLab (m19v1)…")
+                 *(record.splitlines()[1:] if record else (f"Input: {self.path}",))]
+        self.plot_info.set_lines(lines)
+        self.plot_info.set_summary_tip(f"{self.input_label.text()}\n{self.path}")
+
+    def eventFilter(self, a0: Optional[QObject], a1: Optional[QEvent]) -> bool:
+        """The dock's line relabelled: by the plot's own run or Live state, or by the main window when the tab
+        moves on to other data ("Showing previously loaded data"). Plot info's first line, a copy of it, follows."""
+        if (a0 is not None and a0 is self.dock_widget and isinstance(a1, QDynamicPropertyChangeEvent)
+                and a1.propertyName().data() == b"plotSourceText"):
+            self._show_info()
+        return super().eventFilter(a0, a1)
 
     def _shown_key(self) -> ViewKey:
         """The data the plot shows (before its first result: what it runs on)."""
@@ -1766,6 +1947,11 @@ class AnalysisInstance(LinkedAnalysisInstance):
             pass
         if self.budget is not None:
             self.budget.remove(self)
+            try:
+                self.budget.changed.disconnect(self._memory_soon)
+            except TypeError:  # (Its settings page never opened.)
+                pass
+        self._memory_timer.stop()
         try:
             self.script.plot_closed(self.action, self.instance_id, self.path)
         except Exception:  # A script's cleanup never stops a plot from closing.

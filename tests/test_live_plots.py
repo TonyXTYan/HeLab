@@ -179,6 +179,13 @@ def source(instance: AnalysisInstance) -> QLabel:
     return label
 
 
+def source_text(instance: AnalysisInstance) -> str:
+    """The dock's source line with its run's detail and settings line, moved into Plot info by LR-4."""
+    dock = cast(QDockWidget, instance.dock_widget)
+    detail, settings = dock.property("plotSourceDetail"), dock.property("plotSourceSettings")
+    return " · ".join(filter(None, (source(instance).text(), detail or ""))) + (f"\n{settings}" if settings else "")
+
+
 def error_line(instance: AnalysisInstance) -> QLabel:
     label = cast(QDockWidget, instance.dock_widget).findChild(QLabel, "plot_error")
     assert label is not None
@@ -727,11 +734,38 @@ def test_the_scatter_highlights_the_newest_shot(qtbot: QtBot) -> None:
     assert data.newest_shot == 3 and (data.newest[:, 0] == 3.0).all() and len(data.newest) == 2
     assert not (data.points[:, 0] == 3.0).any() and data.shown == 6 == data.analysed
     traces = cast(Any, scatter_3d.figure(lit, data)).data
-    assert len(traces) == 2 and traces[1].marker.color == "rgb(200, 30, 180)" and traces[1].name == "shot 3 (newest)"
+    assert len(traces) == 2 and traces[1].marker.color == "rgb(200, 30, 180)" and traces[1].name.startswith("shot 3 (newest, ")
     assert "shot 3 highlighted (2 events)" in scatter_3d.note_text(data)
     assert script.describe_run("Plot", lit.parameters, view)[1].endswith("newest shot in magenta")
     assert script.get_metadata().version == "3" and basic_plots.TxyHistograms().get_metadata().version == "3"
     assert (dld_scatter.Scatter3D().get_metadata().version, dld_plots.TxyHistograms().get_metadata().version) == ("1", "1")
+
+
+def test_the_newest_shots_legend_says_how_long_ago_it_was_taken(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LR-11 (Tony 2026-11-05): "shot 3 (newest, 12 s ago)" by its raw file's time, as of the drawing (each
+    Live update draws it again); its TXY file's time says so; without a time, no age."""
+    from helab.utils import time_format
+    now = [1_700_000_100.0]
+    monkeypatch.setattr(time_format, "time", SimpleNamespace(time=lambda: now[0]))
+    dataset = revision([1, 2, 3])
+    dataset.metadata["raw_times"] = [[shot, int((1_700_000_088 - 60 * (3 - shot)) * 1e9)] for shot in (1, 2, 3)]
+    view = view_of(dataset)
+    values = {"highlight_newest": True, "keep_percent": 100.0}
+    lit = run_now(scatter_3d.Scatter3D(), view, values)
+    assert (lit.data.newest_time, lit.data.newest_fallback) == (1_700_000_088.0, False)
+    assert cast(Any, scatter_3d.figure(lit, lit.data)).data[1].name == "shot 3 (newest, 12 s ago)"
+    figure = scatter_3d.matplotlib_figure(lit, lit.data)
+    assert [text.get_text() for text in figure.axes[0].get_legend().get_texts()][1] == "shot 3 (newest, 12 s ago)"
+    dld = run_now(dld_scatter.Scatter3D(), view, values)
+    assert cast(Any, dld_scatter.figure(dld, dld.data)).data[1].name == "shot 3 (newest, 12 s ago)"
+    now[0] += 125  # The next drawing (Live's update) has the age then.
+    assert cast(Any, scatter_3d.figure(lit, lit.data)).data[1].name == "shot 3 (newest, 2 min 17 s ago)"
+    gone = replace(dataset, metadata={**dataset.metadata, "raw_times": dataset.metadata["raw_times"][:2]})
+    txy = run_now(scatter_3d.Scatter3D(), view_of(gone), values)  # Shot 3's raw file is gone: its TXY's time.
+    assert txy.data.newest_fallback and txy.data.newest_time == 1_003 / 1e9
+    assert cast(Any, scatter_3d.figure(txy, txy.data)).data[1].name.endswith(" ago, TXY file time)")
+    untimed = replace(lit.data, newest_time=None)
+    assert cast(Any, scatter_3d.figure(lit, untimed)).data[1].name == "shot 3 (newest)"
 
 
 def test_the_display_cap_keeps_the_newest_shot_whole() -> None:
@@ -1029,7 +1063,7 @@ def test_shots_arriving_faster_than_a_run_give_one_rerun_on_the_newest(
     script = Gated()
     instance = plot(window, qtbot, script)
     qtbot.waitUntil(lambda: shown_revision(instance) == 1, timeout=10_000)
-    assert "rev 1 · following Live · tests.gated v1" in source(instance).text()
+    assert "rev 1 · following Live · tests.gated v1" in source_text(instance)
     script.go.clear()
     window.plots.live_feed.publish(revision([1, 2]))
     qtbot.waitUntil(lambda: script.started == [1, 2], timeout=10_000)
@@ -1038,14 +1072,14 @@ def test_shots_arriving_faster_than_a_run_give_one_rerun_on_the_newest(
         assert runner.running() == 1  # The run in flight only: nothing queued behind it.
     pending = instance.follow.pending
     assert pending is not None and pending.revision == 5 and instance.follow.waiting() == 3
-    assert source(instance).text().startswith(
+    assert source_text(instance).startswith(
         "Data source: run_L · rev 1 · following Live · updating to rev 2 · 3 new shots waiting · tests.gated v1")
     script.go.set()
     qtbot.waitUntil(lambda: shown_revision(instance) == 5, timeout=10_000)
     assert script.started == [1, 2, 5]  # One coalesced rerun, on the newest revision.
     assert [result.state for result in ended] == ["completed"] * 3  # Nothing cancelled.
     assert instance.follow.pending is None and runner.running() == 0
-    assert source(instance).text().startswith("Data source: run_L · rev 5 · following Live · tests.gated v1")
+    assert source_text(instance).startswith("Data source: run_L · rev 5 · following Live · tests.gated v1")
     assert instance.input_label.text() == "Input: run_L · rev 5 · following Live"
     assert window.plots.panel_right_top_plot_settings.chooser.itemText(0) == "Gated (1) · run_L · rev 5"
     assert cast(AnalysisResult, instance.shown).coverage.shots == (1, 2, 3, 4, 5)
@@ -1404,7 +1438,7 @@ def test_a_plot_follows_live_from_an_empty_folder_to_its_first_shots(
     dock = cast(QDockWidget, instance.dock_widget)
     empty = dock.findChild(QLabel, "plot_empty")
     assert empty is not None and empty.text() == "No shots yet"
-    assert source(instance).text().startswith("Data source: run_E · rev 1 · following Live · 0 shots")
+    assert source_text(instance).startswith("Data source: run_E · rev 1 · following Live · 0 shots")
     live_checks(qtbot, explorer, path, tmp_path, 1)  # Nothing yet.
     write_shot(folder, 1)
     age(folder, 60)
@@ -1414,7 +1448,7 @@ def test_a_plot_follows_live_from_an_empty_folder_to_its_first_shots(
     assert result.data.shots.tolist() == [1] and result.data.counts.tolist() == [2]
     assert result.coverage.shots == (1,) and result.input_signature == cast(Dataset, explorer.displayed_dataset).signature
     assert dock.findChild(QLabel, "plot_empty") is None
-    assert source(instance).text().startswith("Data source: run_E · rev 2 · following Live · 1 shot")
+    assert source_text(instance).startswith("Data source: run_E · rev 2 · following Live · 1 shot")
     write_shot(folder, 2)
     age(folder, 50)
     live_checks(qtbot, explorer, path, tmp_path, 2)
@@ -1646,7 +1680,7 @@ def test_transfer_fractions_highlight_follows_lives_newest_shot(
         qtbot.waitUntil(lambda: instance.shown is not None and instance.shown.data.newest_shot == shot,
                         timeout=10_000)
         assert instance._content is content  # In place.
-    assert "newest shot in red" in source(instance).text()
+    assert "newest shot in red" in source_text(instance)
 
 
 

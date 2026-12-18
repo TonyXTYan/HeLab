@@ -22,8 +22,8 @@ computer use with the [runbook](sessions/2026-10-30-claude-smoke-handoff/runbook
 ([results](sessions/2026-10-30-claude-smoke-final-mac/results.md)): M1.1, M1.2-1 and M1.2-3, M1.6-1,
 M1.6-2 and M1.6-4 passed; M1.7's 13 DLD plots all drew (the physics is Tony's to review); M1.4-1 is to
 review. Its one bug, the plot settings table's Value column off the right edge in a narrow panel, was
-fixed before the release (`42a82b0`). Tony released without waiting for the rest (2026-10-31), so these
-are open for v0.0.8:
+fixed before the release (`42a82b0`). Tony released without waiting for the rest (2026-10-31), and
+0.0.8a1 (2026-11-04, TonyXTYan/HeLab#11) shipped without them too, so these are still open for v0.0.9:
 - on a Mac: M1.4-2 to M1.4-4, M1.5, M1.6-3, M1.8, M1.9 and M36.1–M36.4; by hand, the plot/settings
   splitter drags and two newly floated plots opening offset (Q33.3). M1.3 (nothing acquiring) and M1.10
   were skipped;
@@ -250,11 +250,11 @@ Mac (A5.1, 2026-10-28, Sonnet 5.5) is in
   more (Folder details' activity, or the I/O trace in the log); note whether it slows browsing or the next
   load. If it does, Q51.1 (c) follows.
 
-**Before the v0.0.8 PR** (Q50.18, Tony 2026-11-02, about 15 minutes; store-v4 is on on `dev/v0.0.8` since `92f9d1a`,
-2026-11-03, so run these on `dev/v0.0.8` with the run sheet's isolated folders,
-`.ai/sessions/2026-10-31-claude-caching-v2/` once the floor's docs land): M44.1 and
-M47.1 on screen, then M47.2 (with Q51.1's extra listing) and M42.1 on a lab PC with the switch on (one
-Live session).
+**Q50.18's checks** (Tony 2026-11-02, about 15 minutes; asked for before the v0.0.8 PR, still open after 0.0.8a1
+shipped with store-v4 on, 2026-11-04; run them on 0.0.8a1, since v0.0.9 drops the store-v3 question M44.1 looks
+at and its Older cache row offers only Clear…; with the run sheet's isolated folders,
+`.ai/sessions/2026-10-31-claude-caching-v2/`): M44.1 and M47.1 on screen, then M47.2 (with Q51.1's extra listing)
+and M42.1 on a lab PC with the switch on (one Live session).
 
 ## Converter UX (added 2026-11-03, block 48)
 
@@ -296,7 +296,8 @@ Live session).
   the code; the wording, the order and what is left out are yours.
 - [ ] **M56.2 Turn on GitHub Pages** on TonyXTYan/HeLab (Settings › Pages › Deploy from a branch: `gh-pages`, `/`)
   once the first published release's Docs site run has made the branch; the same on HeBECANU/HeLab when releases
-  are made there.
+  are made there. TonyXTYan/HeLab: Pages served `gh-pages` before the v0.0.8 PR, and publishing 0.0.8a1 deployed
+  the first version (docs-site run 41749646827, 2026-11-04); left: HeBECANU/HeLab.
 - [ ] **M56.3 Help › User manual in a release build**: on a networked computer (the site's version page opens in
   the browser), offline or on a lab PC (the bundled copy opens, and its search works), and from a source run (the
   GitHub page).
@@ -309,7 +310,129 @@ Live session).
 - [ ] **M58.2 The bundled manual offline**: Help › User manual with the network off, on a packaged build. The
   bundled copy opens and its search finds results.
 - [ ] **M58.3 The site after the first published pre-release**: the site's root shows "No stable release yet",
-  linking to `pre-release/`, and the version menu lists the pre-release.
+  linking to `pre-release/`, and the version menu lists the pre-release. On 0.0.8a1 (2026-11-04) the root said
+  "No stable release yet"; Tony chose to reword it (A59.2 (b)), so check the root again once that lands. Landed
+  `20dd672` (Quick Fixes 10): the root shows "Latest: <version> (alpha)" only after the next published
+  pre-release's Docs site run; a stable v0.0.9 makes the root `latest` instead, and the page isn't seen.
+
+## Quick Fixes 10 (added 2026-11-04, block 60)
+
+- [ ] **M60.1 Settings › TXY converter's profiles list on a real screen** (macOS and Windows; A56.4, `0dc4f90`,
+  `6722408`): the list's columns (Profile, Version, TXY tag, Kind, Notes, Hash) aligned and nothing cut; a user
+  profile's 33-character tag widens its column, and a narrow window scrolls sideways; a built-in's description
+  wraps above "Plates in since…", "Content hash…" and "TXY files…". Checked only offscreen at 720×640.
+- [ ] **M60.2 v0.0.9's draft release notes** (A59.1, the job's first real run), before publishing: the tag linked,
+  GitHub's generated notes, one "Full Changelog" line comparing `v0.0.8a1...v0.0.9`, the Workflow Run link on
+  `github.com` (not `api.github.com`), the build list and the asset manifest; no `::warning::` in the release job's
+  log about the releases, the history or GitHub's notes.
+
+## Activity window (added 2026-11-04, block 63)
+
+- [ ] **M63.1 The Activity window on a real screen** (macOS and Windows; `5af4a89`): open it from Window › Activity
+  and from a click on the status bar; follow a load, a Live session with auto-convert, a Folder details conversion
+  and a plot run; Cancel a load, Retry a failed listing, Stop Live, and Pause and Resume background I/O during a
+  background scan ("paused by you" on the status bar meanwhile); check that its size is remembered and History marks
+  failures.
+- [ ] **M63.2 Pause background I/O on a share** (the lab PC, or any slow share): pause while a background load reads
+  it, and confirm that it pauses and resumes, and that quitting while paused quits normally.
+
+
+## Basic plots v2 (added 2026-11-05, block 66)
+
+- [ ] **M66.1 Basic Plots v2 on a real screen and with Live** (`559baa5`): the tree (v2 open, v1 closed), New on a
+  second Plot, Shot time on a real run with gaps (and a folder converted later, for the amber triangles), the
+  XY/XT/YT options (blur, rate per shot, colour scales, include outside), and Plot info and the one-line dock with long
+  folder names and its outdated / ⚠ marks. **On the lab's Windows PC**, open the Scripts group menu at a narrow panel:
+  every entry in full.
+
+## Folder info (added 2026-11-05, block 67)
+
+- [ ] **M67.1 Folder info on a real screen** (`03f801e`): a real folder with cached data, saved results, a TXY list and
+  constants; a folder with only copies (a raw file moved away, then Retry / Refresh: the mark and "last looked", then
+  moved back); a RAM-only folder (Place .helab-root here…); the detail pane on a long results list; the window's height
+  on the laptop screen; ⌘I with the folder panel hidden; Live on the folder (This session following each shot, a read
+  after each save and on stop). The three Clears on a copy of a real folder: sizes against Settings › Cache's, the
+  only-copy paragraph, "Removed …" and the read again, another folder's cache untouched. On macOS and Windows: open and
+  close the detail pane several times (it stays put); reopen after moving the main window to the laptop (it fits);
+  minimise during Live and restore after a save; on an external monitor, make it taller than the laptop's screen,
+  minimise, restore and reopen with ⌘I (its height kept); close it from the title bar and reopen (size kept, and
+  minimising still follows Live); and Cmd+H then back (A67.6).
+- [ ] **M67.2 Folder info on Windows** (the lab PC): Ctrl+I, the title lines' buttons with Windows' wider fonts, and the
+  detail pane on a 1366-pixel-wide screen.
+
+## App updates (added 2026-11-06, block 68)
+
+- [ ] **M68.1 A real update from source** (`ba22460`) on this Mac **and** a lab PC (Windows), each in both modes: a
+  branch with a newer green commit (Update and restart → back on the new commit, the status bar's "updated"), then
+  Help › Restore previous version (the old commit, and the old venv if the lock changed); and a release-to-release
+  update on a checkout at a tag. On Windows watch the updater wait for helpers, the venv rename and the relaunch with no
+  console. Never over SSH.
+- [ ] **M68.2 The startup check on a lab PC's network**: Help › Check for Updates… names the reason when it can't
+  reach GitHub, and startup stays quiet.
+- [ ] **M68.3 Windows' locks and consoles** (Sentry's AU-7, AU-8): update while another uv venv's Python with numpy runs
+  (e.g. a second checkout's `python -c "import numpy, time; time.sleep(600)"`): the update goes ahead and isn't held by
+  that venv's DLLs; and no console window opens during the update (git, uv, the venv check).
+
+## Floating plots as windows (added 2026-11-09, block 69)
+
+- [ ] **M69.1 A floating plot is an ordinary window** (`AnalysisDock.WINDOW_FLAGS`), on this Mac **and** a lab PC
+  (Windows): float a plot (its title's float button, a double-click, a drag): it has minimise and maximise
+  buttons, minimises (macOS: to the Dock), goes behind the main window when that is clicked, and stays shown
+  while HeLab is in the background. Then: does dragging its own title bar onto the plot area still dock it?
+  (Offscreen tests can't show it; if not, the Dock button does, and that is to be said in the manual.) A
+  restart puts it back floating as a window. While it's minimised, the Settings panel shows another plot.
+
+## Console and stall stacks on Windows (added 2026-11-09, block 70)
+
+- [ ] **M70.1 The TDC PC's console after `96df3ed`** (the overnight hang's fix; known-issues): on the TDC PC,
+  `git pull` and start HeLab from PowerShell (`venv\Scripts\helab`). The log's lines keep showing in the
+  PowerShell window after "Logging to …" (before the fix nothing did), and they are in
+  `logs\console-<pid>.txt` too; text such as "›" and "…" shows as itself, not `â€º`. No "GUI stalled" at the
+  start, however slow (only an INFO "GUI event loop's first beat …s"). Then click into the PowerShell window
+  to start a selection and leave it for a minute: HeLab stays responsive (its log goes on); press Esc and the
+  console catches up. If HeLab ever stalls again, its thread stacks are in `helab-<pid>.log` after
+  "GUI stall's thread stacks:": send them over.
+
+## The 2D histograms' memory warning and the console's UTF-8 (added 2026-11-10, block 72)
+
+- [ ] **M72.1 The memory warning** (Q72.1): in the XY, XT, YT histograms with the RAM budget at its default, raise
+  X, Y and T bins until the amber line above **Rerun with these settings** appears ("⚠ Estimated memory … of the
+  RAM budget …") as you type, before any run. **Undo** puts the bins back and the line goes; set them again,
+  press Rerun, then **Cancel**: the run stops. Leave it running: the plot draws and its title says the same; the
+  log has one warning per change. With Show › rate per shot and only XY on, switching Show between counts and rate
+  per shot moves XY's colour bar between right and left (RV-3).
+- [ ] **M72.2 A Windows console's UTF-8** (RV-5): on a lab PC, start HeLab from PowerShell or cmd and make a long
+  log line with "σ", "→" or "·" (e.g. a blur note at DEBUG): the console shows them, and keeps printing.
+
+## Live stall (added 2026-11-12, block 74)
+
+- [ ] **M74.1 Live with auto-convert on the TDC PC**: after the next long session, the log has no "Live: no check
+  started for" warning (if one appears, the backstop fired: send the log), and fewer GUI stalls than the 70 of
+  2026-11-11.
+- [ ] **M74.2 An unreadable raw file in Live** (any machine): lock one (Windows: open it exclusively; macOS:
+  `chmod 000`). Within about 25 s it shows as unconvertible, "Couldn't be read for 20 s: …", later shots go on,
+  and after unlocking it converts on Live off and on.
+
+## Review fixes at 09ca79b (added 2026-11-17, block 75)
+
+- [ ] **M75.1 Laserlock on the real DG1022 and WS8** (N1–N3; nothing ran on an instrument): Release while locked
+  with the wavemeter fast (the output must not move after it); each write no bigger than Max step; Find stable range
+  with the beam blocked during the hold (it must return, unlocked).
+- [ ] **M75.2 An update that rebuilds the venv, on Windows and macOS** (R2): start HeLab and `helab convert` by hand
+  during the build; each says HeLab is being updated and stops, and the update finishes and starts HeLab.
+
+## The GUI thread audit (added 2026-11-10, block 73)
+
+- [ ] **M73.1 A dead mapped drive at start** (GT-7, Windows lab PC): with a mapped drive whose server is off,
+  start HeLab (expect no wait now), then select a raw-only folder: does the GUI stall, and for how long (A73.2)?
+- [ ] **M73.2 Dialogs beside a dead drive** (GT-9, Q73.4, Windows lab PC): with the same drive, Settings › General
+  › Browse… (now Qt's own dialog, in the home folder) and Open in File Manager on a folder of it: HeLab stays
+  responsive even if Explorer hangs.
+- [ ] **M73.3 After a long Live session on the TDC PC** (GT-1, GT-3): no burst of "timed out" helper retries after
+  a box was left open; any "GUI stalled" line reaches the log file with its stacks (for the 5.68 s stall).
+- [ ] **M73.4 Draw at** (Q73.1): in the XY, XT, YT histograms with bins over 2,048 a side, Image › Draw at: screen
+  resolution looks the same at screen size as every bin, zoomed in shows the block means, the plane's title says
+  how it is drawn; every bin draws as before. Also Plotly (over 1,000) and Matplotlib.
 
 ## Post-2025 plates, in the lab (added 2026-10-29, block 25)
 
@@ -857,3 +980,12 @@ tested offscreen only. Check on native macOS (and once on a Windows lab PC):
 - [ ] Observe hover-menu tests in CI: real timers have approximately 200 ms of
   slack and may flake on slow machines. If a failure is reproducible, add a
   concrete test-reliability item to `roadmaps/known-issues.md` with logs (A1.6).
+
+## Plane projections (added 2026-11-10, block 71)
+
+- [ ] **M71.1 Plane projections on a real halo** (`roadmaps/plane-projections.md`): open a halo folder whose
+  arrival is saved (Release time plot › Use for this folder…), then Basic Plots › v2 › Plane projections. The 3D
+  view turns with the mouse and shows the XY, XT and YT planes through the halo, and the three histograms below
+  match the XY, XT, YT histograms plot's shapes (in mm/s). Turn on Plane 4 and set a thickness of a few mm/s: its
+  histogram is the halo's ring, and changing α, θ and ψ moves the plane in 3D. Switch to Matplotlib (Drawing ›
+  Library): the same, unturned. With Live on, a new shot keeps the 3D camera where you left it.

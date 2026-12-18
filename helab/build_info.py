@@ -47,9 +47,12 @@ class BuildInfo:
 
 
 def _git(root: Path, *arguments: str) -> str:
+    """``git -C root …``'s output. Read only: ``GIT_OPTIONAL_LOCKS=0`` keeps ``status`` from refreshing the index
+    under its lock, which a timeout's kill would leave behind (every process importing ``helab.utils.constants``
+    asks, and a stale ``index.lock`` stops the user's next commit)."""
     return subprocess.check_output(
         ["git", "-C", str(root), *arguments], stderr=subprocess.DEVNULL,
-        timeout=2, text=True,
+        timeout=2, text=True, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
     ).strip()
 
 
@@ -127,6 +130,22 @@ def build_repository(root: Path) -> str:
     except (OSError, subprocess.SubprocessError):
         return "unknown"
     match = GITHUB_REMOTE.fullmatch(remote)
+    return f"{match['owner']}/{match['name']}" if match else "unknown"
+
+
+def upstream_repository(root: Path, branch: str) -> str:
+    """The GitHub repository ("owner/name") of ``branch``'s upstream remote in the package's own checkout
+    (its raw configured URL, never a remote's name), or "unknown": the update check's default repo for a
+    source run (``helab.updates.settings``). Read-only, two local ``git config`` reads."""
+    root = root.resolve()
+    if branch in ("unknown", "detached") or not (root / ".git").exists():
+        return "unknown"
+    try:
+        remote = _git(root, "config", "--get", f"branch.{branch}.remote")
+        url = _git(root, "config", "--get", f"remote.{remote}.url") if remote and remote != "." else ""
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    match = GITHUB_REMOTE.fullmatch(url)
     return f"{match['owner']}/{match['name']}" if match else "unknown"
 
 

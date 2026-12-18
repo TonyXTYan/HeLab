@@ -154,7 +154,14 @@ Each rule names the area file with the detail.
 - Rendering never reads disk or submits I/O: models, badges, tooltips and summaries read memory
   only (`SnapshotFileSystemModel`).
 - Never let the GUI thread wait on cancellation, deadlines or a helper. Queues and concurrency
-  stay bounded and requests deduplicated.
+  stay bounded and requests deduplicated. A shared job leaves `FolderCache.jobs` as its answer is
+  delivered (`loaded`, `live_unchanged`, `ANSWERS`), never only at `done`: a request joined after
+  the answer would wait for good.
+- No dialog, box or menu is `exec()`ed inside a delivery (IOService's `_tick`, a plot's run end):
+  code a result reaches opens it through `gui_delivery.outside` (conftest's `no_modal_in_delivery`).
+  Local folders and files open with `file_manager.show` (detached), never `QDesktopServices.openUrl`.
+  A call that can block in `helab/views` or `helab/models` is listed, with its reason, in
+  `tests/data/gui_thread_allowed.txt` (`tests/test_gui_thread_calls.py`).
 - A helper holds its slot **until its exit is confirmed** by the reaper's exit flag; never free
   a slot on message delivery. A retry never runs beside the attempt it replaces.
 - Timeouts measure time **without progress** (helpers send heartbeats).
@@ -173,6 +180,9 @@ Each rule names the area file with the detail.
 - One HeLab app per computer: `main()` takes `running.lock` in the app folder
   (`cache_locks.take_running`) before anything opens; a second start says so and exits 1 (Q39.1,
   A39.3; [app-runtime](.ai/architecture/app-runtime-and-ui.md)). `helab convert` doesn't take it.
+- While HeLab's updater holds `update.lock`, nothing of HeLab starts but the start it makes
+  (`cache_locks.update_in_progress`; the app and `helab convert` take their own lock first;
+  [release-and-ci](.ai/architecture/release-and-ci.md)).
 
 **The disk cache** ([cache-store](.ai/architecture/cache-store.md),
 [data-roots](.ai/architecture/data-roots.md)):
@@ -195,6 +205,10 @@ Each rule names the area file with the detail.
   - pending saves and results expire after `PENDING_MAX_AGE` (1 h);
   - startup deletes the old diskcache folders and log files beyond the kept count;
   - session-only lists drop their oldest entries;
+  - an update that rebuilt the venv deletes the venv kept before the previous one
+    (`<venv>.previous-<UTC>`) once the new version has started (`updater.DELETE_OLDER_VENV`, Q68.8); the
+    updater's own `venv.new`/`venv.failed`/`pycache-<token>`, and at start its copies, requests and marks
+    over an hour old and update logs beyond 20 (`launch.tidy`);
   - the RAM budget evicts datasets and releases plots (never closes them);
   - a beside conversion deletes its own leftover temporary TXY in that source folder, names
     matching exactly `io_ops.convert.partial()` (`.d_txy_helab_<tag>_<N>.txt.<16 hex>.partial`),
@@ -227,6 +241,8 @@ store-v3 for one release (Q50.14).
   plotting library or `helab.utils.constants` (`PURE` in `tests/test_headless_imports.py`; a new
   `helab/analysis` module is listed there as pure or Qt).
 - Datasets share read-only NumPy arrays; analysis code that changes an array calls `.copy()`.
+- Basic plots v1's plot files (`helab/scripts/standard/`) stay byte for byte: their SHA-256 keys saved
+  results (`tests/test_basic_plots_v2_v1_frozen.py`); changes go to v2 (`helab/scripts/standard_v2/`).
 - `compute` runs on the worker thread, `render` and `update` on the GUI thread. A hook that
   raises is logged and HeLab goes on.
 - A reload of the user's scripts never runs while a `compute` of them is queued or running
@@ -237,7 +253,7 @@ store-v3 for one release (Q50.14).
 - Matplotlib uses `matplotlib.figure.Figure`, never `pyplot`. A PyQtGraph log axis takes
   `PlotDataItem`s. Avoid PyVista and VisPy.
 - The DLD port shows T in ms and X/Y in mm with "," grouping whatever the locale; Basic plots v1
-  keeps s and m with SI prefixes. Never rotate XY.
+  keeps s and m with SI prefixes. Never rotate XY (one exception: Plane projections' custom planes, Tony 2026-11-10).
 - The script-facing API's public names have Google-style docstrings: ruff's D1 checks the modules
   `ruff.toml` lists (`ruff check`, CI's Docs job), and a module the manual's API reference renders is
   added there. Docstrings are public text: no person's name, internal ID or `.ai/`/`roadmaps/` path.
@@ -265,6 +281,9 @@ that needs Python uses `weakref.finalize` (`tests/test_destroyed_connections.py`
 - Never generate `_build_info.json` in the source package.
 - The version bump goes on the PR branch.
 - Never modify a published release or move a tag.
+- HeLab never changes its own code while it or a helper runs: only the updater
+  (`helab/updates/updater.py`, a standard-library copy run by the base Python) changes a checkout, after
+  HeLab, its helpers and its locks are gone; never from an SSH or elevated session.
 
 ## Code map
 
@@ -278,11 +297,11 @@ that needs Python uses `weakref.finalize` (`tests/test_destroyed_connections.py`
 | `helab/utils/cache_store.py`, `cache_paths.py`, `data_roots.py`, `cache_move.py`; `store_v4.py`, `legacy_store.py`, `hlb.py` | the store, location keys, markers, cache-folder move; store-v4 (on from v0.0.8; `store_v4=false` falls back to store-v3 for one release), store-v3 read only, the `.hlb` container | [cache-store](.ai/architecture/cache-store.md), [data-roots](.ai/architecture/data-roots.md) |
 | `helab/utils/file_kinds.py` | `FILE_KINDS`: raw `d<N>.txt`, TXY `d_txy_forc<N>.txt`, HeLab's `d_txy_helab_<tag>_<N>.txt` (a new format is a new entry) | [cache-store](.ai/architecture/cache-store.md) |
 | `helab/models/SnapshotFileSystemModel.py` | the tree model (memory only) | [app-runtime-and-ui](.ai/architecture/app-runtime-and-ui.md) |
-| `helab/views/` | main window, `FolderExplorer` and `explorer_live.py` (Live, auto-convert), `explorer_convert.py` (conversions from Folder details and Convert this folder…, the converter's share and Q38.1 questions), `txy_list.py` (the TXY list editor), `live_launch.py` (one launch folder), Folder details, Settings tabs (`ConverterTab.py`: TXY converter), dialogs | [app-runtime-and-ui](.ai/architecture/app-runtime-and-ui.md), [live](.ai/architecture/live.md), [converter](.ai/architecture/converter.md) |
+| `helab/views/` | main window, `FolderExplorer` and `explorer_live.py` (Live, auto-convert), `explorer_convert.py` (conversions from Folder details and Convert this folder…, the converter's share and Q38.1 questions), `txy_list.py` (the TXY list editor), `live_launch.py` (one launch folder), `ActivityWindow.py` (Window › Activity: every task, its history and actions; model `helab/utils/activity.py`), `FolderInfoWindow.py` (File › Folder info…: one folder's cache, results, flags and choices; model `helab/utils/folder_info.py`), Folder details, Settings tabs (`ConverterTab.py`: TXY converter), dialogs | [app-runtime-and-ui](.ai/architecture/app-runtime-and-ui.md), [live](.ai/architecture/live.md), [converter](.ai/architecture/converter.md) |
 | `helab/views/plots/` | `PlotWorkspace`, docks, settings panel, presets, arrangements, cached results, each plot's TXY row (`txy_source.py`) | [plots-and-scripts](.ai/architecture/plots-and-scripts.md) |
 | `helab/analysis/` | analysis core, mostly Qt-free (`QT` in `tests/test_headless_imports.py` lists the rest): `DatasetView`, runner, parameters, selection, fits and other numerics, presets, result cache | [plots-and-scripts](.ai/architecture/plots-and-scripts.md), [dld-analyses](.ai/architecture/dld-analyses.md) |
 | `helab/convert/`, `native/` | the TXY converter (Qt-free): `raw`, `profile`, `reconstruct` and `backends/` (numpy the default; cython ships; reference; rust, numba, mlx for developers only, A9.1), `txy`, `fastio`, `split`, `pipeline`, `provenance` (the converted-TXY index), `raw_layer` and `txy_layer` (caching v2: raw pulses; TXY segments, `.hlb` kind `txy`), `user_profiles`, built-in profiles as JSON; harness `samples`, `check`, `timing` (scripts in `dev/txy/`); compiled backends' sources in `native/`; TXY sources' four modes `helab/utils/txy_sources.py` | [converter](.ai/architecture/converter.md) |
-| `helab/scripts/standard/`, `helab/scripts/dld/` | Basic plots v1; the DLD Front Panel Port | [plots-and-scripts](.ai/architecture/plots-and-scripts.md), [dld-analyses](.ai/architecture/dld-analyses.md) |
+| `helab/scripts/standard/`, `standard_v2/`, `helab/scripts/dld/` | Basic Plots v1 (pinned) and v2; the DLD Front Panel Port | [plots-and-scripts](.ai/architecture/plots-and-scripts.md), [dld-analyses](.ai/architecture/dld-analyses.md) |
 | `helab/utils/settings_store.py`, `settings_defaults.py`, `lab_parameters.py` | settings | [settings](.ai/architecture/settings.md) |
 | `helab/utils/app_log.py`, `gui_watchdog.py`, `events.py`, `dash_server.py` | logging, stall dumps, notifications, the Plotly server | [app-runtime-and-ui](.ai/architecture/app-runtime-and-ui.md), [plots-and-scripts](.ai/architecture/plots-and-scripts.md) |
 | `docs/`, `mkdocs.yml`; `helab/utils/user_manual.py` | the user manual (MkDocs Material, API reference by mkdocstrings); Help › User manual's targets | [release-and-ci](.ai/architecture/release-and-ci.md), [plots-and-scripts](.ai/architecture/plots-and-scripts.md), [app-runtime-and-ui](.ai/architecture/app-runtime-and-ui.md) |

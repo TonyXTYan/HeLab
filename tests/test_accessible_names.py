@@ -181,6 +181,13 @@ class Walk:
 
     def __call__(self, window: QWidget, label: str = "") -> None:
         name = label or type(window).__name__
+        # A plot area's tab bars get their IDs in a fit its debounce timer runs: one still pending (a GUI stall
+        # delayed it) runs now, or the walk finds a bar Qt just made without its ID (the Windows CI flake, GT-10).
+        from helab.views.plots.dock import DockTabCloser
+        for closer in window.findChildren(DockTabCloser):
+            if closer._fit_soon.isActive():
+                closer._fit_soon.stop()
+                closer.fit()
         self.missing += [f"{name}: {line}" for line in unnamed(window)]
         self.seen |= {type(window), *(type(child) for child in window.findChildren(QWidget))}
 
@@ -253,7 +260,8 @@ def script_button(window: QWidget, name: str) -> QPushButton:
 @pytest.mark.no_auto_data_root  # RAM only: no save left for the quit to wait for (handoff A~5).
 @covers("HelabMainWindow", "FolderTabWidget", "FolderExplorer", "FolderDetailsPanel", "LoadBar", "CentralHint",
         "ClickableLabel", "ElidedLabel", "HoverMenuToolButton", "TreePanelWidget", "PlotSettingsPanel", "PresetBar",
-        "TxySourceRow", "ElidedButton", "AnalysisDock", "FloatingSettings", "SettingsToggle", "ReleasedPlot", "PlotPicture")
+        "TxySourceRow", "ElidedButton", "AnalysisDock", "FloatingSettings", "SettingsToggle", "ReleasedPlot", "PlotPicture",
+        "PlotInfo", "MemoryRow")
 def test_the_main_window_with_a_folder_and_plots(qtbot: QtBot, tmp_path: Path) -> None:
     """The main window empty, then with a synthetic folder loaded, two plots tabbed together, one
     released (its picture and Reload) and one floating (its own settings section)."""
@@ -354,11 +362,13 @@ def test_every_script_and_each_library(qtbot: QtBot, tmp_path: Path) -> None:
         for group in range(scripts.group_selector.count()):
             scripts.group_selector.setCurrentIndex(group)
             tree = scripts.tree_widget
-            top = tree.topLevelItem(0)
-            assert top is not None
-            for index in range(top.childCount()):
+            assert tree.topLevelItemCount()
+            # Every top-level node: a family's versions too (Basic Plots' v2 and v1), the collapsed ones included.
+            children = [top.child(index) for node in range(tree.topLevelItemCount())
+                        if (top := tree.topLevelItem(node)) is not None for index in range(top.childCount())]
+            for child in children:
                 for column in (1, 2):  # Each script's run buttons (its first two actions).
-                    button = tree.itemWidget(top.child(index), column)
+                    button = tree.itemWidget(child, column)
                     if isinstance(button, QPushButton):
                         button.click()
                         opened += 1
@@ -400,7 +410,7 @@ def settled(qtbot: QtBot, service: IOService) -> None:
     qtbot.waitUntil(lambda: not service.active and not service.pending, timeout=30_000)
 
 
-@covers("SettingsDialog", "LabParametersTab", "ConverterTab", "CacheTab", "RamBudgetSpinBox", "DataRootsTab",
+@covers("SettingsDialog", "LabParametersTab", "ConverterTab", "CacheTab", "RamBudgetSpinBox", "DataRootsTab", "WrapRow",
         "ProfileEditor")
 def test_settings_and_each_of_its_tabs(qtbot: QtBot) -> None:
     from helab.convert.profile import MATLAB_2019
@@ -513,7 +523,7 @@ def txy_list(cache: FolderCache, path: Path) -> QWidget:
     from helab.views.txy_list import TxyListDialog
     return TxyListDialog("TXY for this folder", "This folder's tab and Live read:", ("m23v1", "External"), "m19v1",
                          {"m19v1": "matlab-2019", "m23v1": "matlab-2023-lab-edit"}, "As Settings",
-                         "Conversion (m19v1) › External")
+                         "HeLab Default (m19v1) › External")
 
 
 def convert_folder(cache: FolderCache, path: Path) -> QWidget:
@@ -523,7 +533,59 @@ def convert_folder(cache: FolderCache, path: Path) -> QWidget:
                                "", lambda profile, where: None)
 
 
+def activity_window(cache: FolderCache, path: Path) -> QWidget:
+    """Activity with queued tasks in two groups, the first selected (its buttons enabled)."""
+    from helab.views.ActivityWindow import ActivitySources, ActivityWindow
+    cache.service.submit("a", 0, str(path / "run1"), "scan")
+    cache.service.submit("b", 0, str(path / "run2"), "raw_fill")
+    window = ActivityWindow(ActivitySources(cache.service, cache))
+    window.refresh()
+    groups = window.now.topLevelItem(0)
+    if groups is not None and groups.child(0) is not None:
+        window.now.setCurrentItem(groups.child(0))
+    return window
+
+
+def update_window(cache: FolderCache, path: Path) -> QWidget:
+    """The update window, its buttons for an offered release shown (a transport that never answers)."""
+    from helab.build_info import BuildInfo
+    from helab.updates.check import UpdateCheck
+    from helab.updates.dialog import UpdateWindow
+
+    class Silent:
+        def get(self, url: str, headers: dict[str, str], done: Callable[..., None]) -> None:
+            pass
+    check = UpdateCheck(BuildInfo(commit="a" * 40, branch="detached"), str(path), None, transport=Silent())
+    window = UpdateWindow(check, update=lambda offer, stash, confirmed: None)
+    setattr(window, "_check", check)  # (Kept alive with the window.)
+    for button in (window.download_button, window.update_button, window.skip_button):
+        button.show()
+    return window
+
+
+def folder_info_window(cache: FolderCache, path: Path) -> QWidget:
+    """Folder info with a read of every part, its saved results' list open beside it (its detail pane)."""
+    from helab.views.FolderInfoWindow import FolderInfoSources, FolderInfoWindow
+    window = FolderInfoWindow(FolderInfoSources(cache, lambda: [], lambda: None))
+    folder = str(path / "run1")
+    window.show_folder(folder)
+    rows = [{"result_id": f"r{index}", "analysis_id": "a", "version": "1", "file_name": "a.py", "action": "Plot",
+             "settings": "", "settings_full": "", "bytes": 1, "computed_at": time.time() - 600,
+             "saved_at": time.time() - 600, "last_used": time.time() - 60, "damaged": False} for index in range(6)]
+    window.answer = {"kind": "folder_info", "path": folder, "key": "", "root_state": "rooted", "layout": 4,
+                     "read_at": time.time(), "store": "", "parts": {}, "raw": None, "layers": [], "layers_more": 0,
+                     "views": [], "views_more": 0, "seed_bytes": 0, "results": {"count": 6, "bytes": 6, "rows": rows,
+                                                                                "more": 0},
+                     "prefs": None, "convert_prefs": None, "choices": None, "constants": None, "history": None,
+                     "summary": None, "listing_at": None, "converted": []}
+    window.rebuild()
+    window.open_detail("results")
+    return window
+
+
 DIALOGS: dict[str, tuple[Callable[[FolderCache, Path], QWidget], tuple[str, ...]]] = {
+    "activity": (activity_window, ("ActivityWindow",)),
+    "folder info": (folder_info_window, ("FolderInfoWindow",)),
     "presets inspector": (presets_inspector, ("PresetsInspector",)),
     "folder constants": (folder_constants, ("FolderConstantsDialog",)),
     "missing shots": (missing_shots, ("MissingShotsWindow",)),
@@ -538,6 +600,7 @@ DIALOGS: dict[str, tuple[Callable[[FolderCache, Path], QWidget], tuple[str, ...]
     "correlation plot": (correlation_plot, ("CorrelationPlot",)),
     "txy list": (txy_list, ("TxyListDialog", "TxyListEditor")),
     "convert folder": (convert_folder, ("ConvertFolderDialog",)),
+    "update window": (update_window, ()),  # (helab/updates, outside the guarded packages: walked anyway.)
 }
 COVERED.update({name: f"test_dialog[{case}]" for case, (_, names) in DIALOGS.items() for name in names})
 

@@ -31,285 +31,199 @@ How to use this list:
 
 ## Recently decided
 
-Cleared at the v0.0.7a1 tidy-up (2026-10-31) where each was recorded in memory, an architecture file,
-the roadmap or a plan, or was superseded or one-off; these two aren't recorded there yet:
+Cleared at the v0.0.8a1 tidy-up (2026-11-04) where each was recorded in memory, an architecture file,
+the roadmap or a plan, or was superseded or one-off; these three aren't recorded there yet (the first two kept
+since the v0.0.7a1 tidy-up):
 
 - **Q5.1** the smoke pass runs on Sonnet 5.5 (it drove both runs so far); Haiku stays untried.
 - **Q30.4** with the disk cache off this session, Settings › Cache doesn't list the temp folder's
   converted TXY: "ok", left for caching v2.
+- **At most three floors at once** (Tony in Chat, 2026-11-02, with the go for caching v2's stage 2; via Side).
 
-Tony in Chat, 2026-10-31, on starting caching v2 (block 28; "other sounds good"):
+## Review fixes at 09ca79b (block 75; [handoff](sessions/2026-11-17-claude-review-09ca79b-fixes/handoff.md))
 
-- **Q28.1 The go:** stages 0 (A19.1, A19.2) and 1 (the raw layer, store-v4's core, the read-only
-  store-v3 reader, the user-state import) in v0.0.8; stage 2 later. The area review's cache findings fold
-  into the caching floor; its I/O fixes land before stage 1 reaches `folder_cache.py`.
-- **Q28.3** store-v4 is built behind a switch that stays off until stage 2 and Tony's go.
-- **Q28.5** Make room offers "Clear old stores…": every older store version found (store-v3 now, older
-  ones as they come), each with its size, asked first (Tony: "in the future would expand to clear all
-  old store versions?").
-- **Q28.6** an overwritten raw file: a system notification once per shot per session, a Folder details
-  line and a log line.
-- **Q28.4** provenance (Q27.2) as a `makers` table: one row per HeLab session (version, commit, modified,
-  machine as a random id in the app folder plus the hostname, Python/NumPy/SciPy), and each stored row
-  keeps that row's id. Not per TXY file: HeLab's TXY are named by their frozen profile tag and recorded in
-  `converted-txy/index.sqlite` (Tony: "do we really need this for every txy file…?"; then "ok").
+Built on `claude/gracious-brahmagupta-0cghhu` (a cloud session), fast-forwarded into `dev/v0.0.9` at `6230b19`. Tony in Chat, 2026-11-17: "Q75.x ok" (all as proposed).
 
-Tony in Chat, 2026-10-31, on what needs him (block 39):
+- **Q75.1** (decided) Wording when HeLab is started during an update. The app: a window titled "HeLab is being
+  updated", "HeLab is being updated. It starts again by itself when the update has finished; start it then if it
+  doesn't.", which closes itself after 8 s (a HeLab left waiting at a message would hold up the update). A command:
+  "HeLab is being updated: run this again when the update has finished." Proposed: keep.
+- **Q75.2** (decided) The drawn image's title when the bins don't divide (R3): "each the mean of 2.999 × 1 bins"
+  (4 figures), or "about 3 × 1 bins". Proposed: keep the figures.
+- **Q75.3** (decided) Laserlock's "Max step / update" label now limits each write to the DG1022. Rename to "Max step /
+  write"? Proposed: yes (only a tooltip was added so far). Its build: A75.4.
+- **Q75.4** (decided) Laserlock: a manual voltage not yet written (a 100 ms window) is dropped when Lock, a sweep, a scan
+  or a calibration starts; before, it was written after the sweep or under the new lock. Proposed: keep.
+- **Q75.5** (decided) Laserlock's hold limits (N3): 1 s or five update periods without a valid reading, at least 3
+  readings, no recovery once the limit passed, a hold of 0 needs one reading at the target. Proposed: keep.
+- **Q75.6** (decided) A durable journal for the updater (a kill or power cut between two venv renames; R1 made the
+  renames all or nothing only while the updater runs). Proposed: not for v0.0.9.
+- **Q75.7** (decided) `helab cache` (read only) is refused during an update too. Proposed: keep.
+- **Q75.8** (decided) Plane projections' Bins tooltip gained a sentence on the drawn image. Proposed: keep.
 
-- **Q39.1 One running HeLab per computer**, from source or a build ("yes one running helab per computer,
-  either run from source or compiled"; it replaces the review's question whether several may share a
-  cache). A second start says one is running and stops. Proposed as built: the lock stays in the app
-  folder (`instances/`), so agents and tests, which set `HELAB_APP_DIR_OVERRIDE`, keep their own; M1.10
-  runs the two versions one after the other, so it holds (A39.3).
-- **Q38.2 yes:** Live switches a shot held from MATLAB's TXY to the HeLab TXY converted during Live,
-  reading it again as a changed shot (Tony: plots see one shot's TXY data; which converter made it is
-  HeLab's business, its TXY layer) (A39.2).
-- **Q36.2** leave the temp folder row as it is (a change applies at the next start). **Q36.3** keep the
-  settings panel's 250 px least width and look on a lab PC (M36.1).
-- **Reviewers** (Tony "ok"): one Reviewer per floor, at landing; it checks again only once every finding is
-  fixed, and then reads only the fix diff; wide reviews (several areas, or Codex on the PR) only at
-  release milestones; a re-review is the same Reviewer, never a new set.
-- **Q39.2 TXY and shares** (Tony; the details below confirmed, "39.2 ok") (A39.5): writing TXY to a share gets an explicit
-  warning, since auto-convert should run where the data is local (the acquisition PC). A share folder with
-  no TXY of any kind offers to convert into HeLab's cache or temp folder (recommended), says the converter
-  should run on the machine that owns the data, and still lets the user convert beside on the share.
-  As built: the beside setting and `helab convert --output beside` on a share warn once per folder (the
-  user confirms); a share folder without TXY offers "Convert to HeLab's cache (recommended)" or temp in
-  Folder details, with "Convert beside on the share…" behind the warning; Live's auto-convert on a share
-  is allowed with the same one-time warning.
-- **Q38.3 yes**, plus counts per converter: Folder details says "N left out (TXY source)" for shots a TXY
-  source leaves out, keeping "removed" for files really gone, and shows how many TXY of each kind the
-  folder has, MATLAB's and each HeLab profile tag's (Tony: "and we can show status of how many txy of each
-  converter profile tag too?") (A39.4).
+Also for Tony to know (no question): laserlock's default lock now moves 0.1 V/s, not 0.25 V/s (N2: each write at
+most Max step from the applied voltage); raise **Max step** if a lock needs the old rate.
 
-Tony in Chat, 2026-10-31, on the I/O fixes and caching v2's checkpoint 2 (blocks 40, 42; "ok to all"):
+## GUI threads audit (block 73; [handoff](sessions/2026-11-10-claude-gui-threads-audit/handoff.md))
 
-- **Q40.1 Cancel all loads and scans' tip** (`MissingShotsWindow.CANCEL_TIP`), since io-1 spares saves and
-  Live checks: "Cancel every load and scan, running, paused or queued. Browsing, cached data, saves and Live
-  go on; loads already saving their cached data finish." As proposed; the code isn't changed yet (A40.4).
-- **Q42.1 A raw batch over the budget** isn't saved and never asks; raw filling pauses at 80 % like
-  automatic loads; only dataset saves ask Make room, and `pending_saves` stays datasets only.
-- **Q42.2 The raw layer's codec stays zstd 9** + byte shuffle (Q22.7); zstd 5 (+7 % size, 15× faster to
-  encode) only if timing on the lab PC (M42.1) finds 9 too slow.
-- **Q42.3 store-v4 carries store-v3's `datasets` table through stage 1**, so a v4 store caches datasets
-  for testing; stage 2 stops writing it.
-- **Q42.4 Don't cache with "remove cached data"** also removes the folder's raw layers whose raw files
-  were seen, and keeps only copies (raw file gone); step 6's dialog may name and offer the only copies
-  (C2-9; decided by CoCo per Q22.6, Tony OK).
-- **Q42.5 Cache export and the `.hlb` format** (Tony): build export options and document the `.hlb`
-  format with sample code: `helab.utils.hlb.read`; `helab cache dump FILE`; `helab cache export FILE|--folder
-  FOLDER --to npz|mat|csv`; read-only, no new dependency. On the Caching v2 floor
-  ([plan](../roadmaps/caching-v2.md#stages-each-needs-tonys-go), stage 1).
+Built on `agent/gui-threads-audit`, merged `0930096`. Tony in Chat, 2026-11-10: "Q~1 yes add that as an option too in
+addition to custom bin size; Q~2 ok; Q~3 ok; Q~4 ok; Q~5 ok".
 
-Tony in Chat, 2026-10-31 evening, on Quick Fixes 8 and Caching v2 checkpoint 3 (blocks 42, 43; "ok"):
+- **Q73.1** (decided) GT-4, drawing the 2D histograms: an option beside the bins, Image › Draw at: screen
+  resolution (default; images over 2,048 bins a side drawn from block means made on the worker, Plotly over 1,000;
+  at most 500,000 dots a plane in PyQtGraph and Matplotlib; the plane's title says so) | every bin (as before).
+  The saved result and the bins stay as chosen.
+- **Q73.2** (decided) GT-6: at start, a script folder whose test import took over 2 s waits for Reload, with
+  "takes N s to import" in the start note.
+- **Q73.3** (decided) GT-8: Quit on both startup boxes of a cache move (the move stays for the next start); the
+  recovery's no-progress timeout comes with the move helper's heartbeats (A73.8).
+- **Q73.4** (decided) GT-9: Qt's own folder dialog, opening in the home folder, for Load Scripts…, Settings' temp
+  Browse… and the cache's Change…; the converter's profile import and export stay native. Save to folder…
+  (.helab-root) and Debug's save are unchanged: they could follow if Tony wants.
+- **Q73.5** (decided) GT-1 (a): a large folder whose load a conversion's end asks for shows "Load anyway…"
+  instead of a box; Live and presets at launch still ask, and so does the user's own click.
+- **Q73.6** (open; GT-30) A quit that hung and was ended by HeLab's last resort exits with code 1 and the next start
+  says "The previous run crashed: see crash-<pid>.txt". (a) keep it (a hung quit is worth reporting; its stacks
+  are the evidence); (b) say "ended by HeLab after its quit hung" instead, from a marker line in the crash file.
+  Proposed: (a).
 
-- **Q43.2 yes:** `helab convert --watch` may run beside the app (the lab's headless converter; it registers
-  in `instances/` so a cache move waits for it); a second app refuses to start (Q39.1).
-- **Q43.3** the plots' least width stays 240 px (`MIN_PLOTS_WIDTH`) when saved widths don't fit.
-- **Q43.4** the cache move's refusal while a converter runs: "A HeLab converter (helab convert) is running
-  (N). Stop it before moving the cache."
-- **Q42.6** AGENTS.md's store-v4 wording kept as applied.
-- **Q43.5** (Tony, 2026-11-01: "wording sounds okay"; via Side) the two other "Another HeLab is running"
-  texts are worded like Q43.4: Settings › Cache (`CacheTab.py:605`) "A HeLab converter (helab convert) is
-  running. Stop it before clearing the older cache."; its dialog (`CacheDialogs.py:106`) "A HeLab converter
-  (helab convert) is running. Stop it before clearing old stores." (A43.5).
-- **Q44.1** (checkpoint 3's Q~1) the store-v3 question's and Settings › Cache's wording as built ("An older
-  disk cache"; Keep using it / Ignore it / Clear it, asked first; rows "Raw pulses", "Older cache
-  (store-v3)"). **Q44.2** (Q~2) the `.hlb` format page is [`docs/hlb-format.md`](../docs/hlb-format.md),
-  linked from the README and `cache-store.md` (both applied at block 44's docs pass).
-- **The Windows flake** `test_io_service_run.py::test_writing_held_data_out_counts_as_progress` (known-issues):
-  yes, a Quick Fixer hunts its cause.
-- **Floors:** close IO Fixes and Plot Identity (landed; branches kept).
-- **Q43.1 Reset all settings while Work Offline is on** (app-1): Tony, "show popup of options, offer both a
-  and b": the Reset confirmation, only while Work Offline is on, asks whether to keep Work Offline (the
-  default button, as the cache folder's location is kept) or go online now. Not built yet.
-- **Landing Caching v2 checkpoint 3** (`ba898b8`) once its re-check has no open findings, and closing the
-  Area Review floor (branch kept): "ok".
+## Bug review of f844c0f..0de469b (block 72; [handoff](sessions/2026-11-10-claude-review-0de469b/handoff.md))
 
-Tony in Chat, 2026-11-02 ("I think we're ready for stage 2?"; via Side): **the go for caching v2's stage 2**,
-with Vault's open questions (its [handoff](sessions/2026-10-31-claude-caching-v2/handoff.md), "Stage 2: open
-questions", `3ed34f2`) as proposed (block 45), the 8 GB default kept; A40.3, A42.1, A42.2 and A44.1 inside
-stage 2; Quick Fixes 9 for Rivet; A39.5 and A37.1 as small floors after stage 2's first checkpoint; at most
-three floors at once.
+Built on `review/v0.0.9-0de469b`, merged `fc58b51`.
 
-- **Q45.1** (Q~3) the default policy is raw + used: raw rows plus every TXY layer a load composes; raw
-  (convert on load) and txy (no raw rows) are explicit choices, global or per folder; a policy decides only
-  what new saves write. The 8 GB budget stays (Tony: raw + used is about 2.8× today's disk per folder).
-- **Q45.2** (Q~4) one "which TXY" choice: Q18.2's mode and tag with a per-folder override (the user's
-  state); `cache_policy` has no tag column.
-- **Q45.3** (Q~5) fingerprints per shot carry their kind (`raw` or `txy`); `by_txy` goes.
-- **Q45.4** (Q~6) stage 2 never writes store-v4's `datasets`; it reads them like Keep reads store-v3.
-- **Q45.5** (Q~7) store-v3's MATLAB shots under Keep are copied into the `matlab` layer on use.
-- **Q45.6** (Q~8) Make room's order: HeLab layers with their raw held; seen `matlab` and TXY-keyed shots;
-  raw layers seen; only copies last, named; `trim` (A42.2) follows it.
-- **Q45.7** (Q~9) Live appends segments; compaction only when it fits, never a reason to ask.
-- **Q45.8** (Q~10) one pending unit per folder (parts merged); raw stays never-pending.
-- **Q45.9** (Q~11) no RAM-budget change for a decoded raw layer.
-- **Q45.10** (Q~12) no cross-computer matching in stage 2 (`(size, mtime_ns)` per computer; sha256 later).
-- **Q45.11** (Q~13) the switch turns on only after stage 2 has landed and Tony has used it (his Mac and a
-  lab PC, M44.1, M42.1); then on by default in the release shipping stage 2; the row stays one release.
+- **Q72.1** (decided, Tony in Chat, 2026-11-10) RV-1, the XY, XT, YT histograms' memory: no cap on a plane's total
+  bins ("I want to keep [the] bin limit as it runs just fine on my computer"); "20k upper limit" per axis
+  (`histogram2d.MAX_BINS` 20,000); and a warning once a plot's estimated memory reaches 50 % of HeLab's RAM budget,
+  which "also offers an cancel/undo button": the plot settings row with Undo and Cancel, the plot still running.
 
-Tony in Chat, 2026-11-02 (via Side), on caching v2's stage 2 (block 47; landed `1cd586c` with the switch
-off, Q28.3 and Q45.11 still hold):
+## Activity window (block 62; [plan](../roadmaps/activity-window.md))
 
-- **Q47.1** (Q~14) **The purge by age in store-v4.** As built (S3-1, `df17761`; Assay's call per Q22.6 and
-  C2-9), Settings › Cache's purge takes datasets, TXY layers and views and seen raw layers not used since the
-  cutoff, and keeps only copies. Tony: "split options to purge by each type of cache too? also just a button
-  that purges anything by age". Decided: a purge by age **per kind** (datasets, TXY layers and their views,
-  raw layers; only copies never, unless the question names them) **plus one "purge everything by age"
-  button**. Built by the Caching v2 floor (A47.4); until then the purge stays as built.
+- **Q62.1** "Activity", from Window › Activity and a click on the status bar's counts (Tony, 2026-11-04: "ok").
+- **Q62.2** v1 shows loads and scans, saves, Live, conversions launched from HeLab's GUI ("we should show
+  conversion launched from within helab app gui"), cache upkeep, analysis jobs and script probes; `helab
+  convert` processes beside the app later.
+- **Q62.3** Cancel, Retry, Show in tab, Stop Live, Open log, Pause/Resume background I/O, Cancel all queued;
+  reordering later ("ok").
+- **Q62.4** this session's history, the last 200 ("ok").
+- **Q62.5** in v0.0.9, a floor on this Mac ("ok").
 
-Tony in Chat, 2026-11-02 later (via Side), on what comes next (block 47):
+## Activity window follow-ups (block 63; [handoff](sessions/2026-11-04-claude-activity-window/handoff.md))
 
-- **Q47.2** (Q~15) **A Live started on a folder before any load of it** follows the global TXY source until a
-  load tells `FolderCache` the folder's own (store-v4 only). Tony: "ok" to building A47.2 (the folder's
-  choices learnt with its listing) **before the switch goes on**, not accepting it for now.
-- **Q47.4 The switch-on, refined** (Q45.11): the `store_v4` row stays **off** while stages 3 and 4 are built;
-  Tony checks store-v4, then it is switched **on in the v0.0.8 PR**, so v0.0.8 ships with store-v4 on, after
-  his check.
-- **Q47.5 Release:** v0.0.8 ships as the **0.0.8a1** alpha pre-release; the PR to `main` opens when
-  everything has landed and CI is green; the merge is Tony's.
-- **Go for caching v2's stages 3 and 4** (convert on read; the policy UI and Make room's order), on the
-  Caching v2 floor (`agent/caching-v2`), with A40.2 and A47.2 in stage 3.
-- **Q19.1 Keep HeLab's own TXY files once loads convert on read?** HeLab keeps writing its TXY text to the
-  temp or cache folder as now until Tony explicitly says to switch the default to **beside the raw d files**;
-  his future default is beside, not "no text" (replacing his 2026-10-29 "default no"). Stage 3 keeps the
-  output setting as it is.
-- **Q14.2 = Q23.4 yes:** a plot's TXY source and profile are saved with presets, arrangements and reopened
-  plots, plus a plot-settings toggle to turn that off (for tweaking and exploring). Built on the Live Scripts
-  floor (A47.5).
-- **Q38.1** Beside conversion on a file system with neither hard links nor a no-replace rename (today
-  `txy.write_atomic` refuses and the run stops with the reason, `c194f37`): show a **warning that lets the
-  user choose Retry or write to HeLab's local cache or temp folder instead**, neither a silent refusal nor a
-  silent fallback. Built on the Converter UX floor (`agent/converter-ux`, with A39.5 and A37.1; landed
-  `ed7bcf9`).
-- **Live scripts in v0.0.8** (Tony: "yes I need live scripts build in v0.0.8"): a Reload button and optional
-  auto-reload on save, open plots rerun on the new code keeping their settings, remembered script folders,
-  load errors in the Scripts panel, helper modules re-imported; one floor, Live Scripts
-  ([overview](../roadmaps/_readme.md)).
+All four decided as proposed (Tony in Chat, 2026-11-04: "Q~1 ok / Q~2 ok / Q~3 ok / Q~4 ok"); built in `5af4a89`.
 
-Tony in Chat, 2026-11-02 night (via CoCo; "S4-1, helab should never remove d raw files; anything else looks
-fine", then "S4-1 ok", "V-3 yes" and "2. ok"), on caching v2's stages 3 and 4, the purge, the switch-on and
-the converter's open questions (block 50). On the switch-on's risk: "it's fine, there's not much cached data
-anywhere, we could easily rebuild in minutes", so V-2–V-5 need no extra rollback care.
+- **Q63.1** Saves, cache upkeep and script test imports are listed without Cancel in v1; the quit window's Quit now
+  stays the only stop for saves.
+- **Q63.2** The history leaves out successful Live checks, Live's plot reruns, every successful conversion pass (the
+  Live session or the GUI conversion is the entry), folder listings, details scans, cached reads, icons and other
+  frequent small work; every failure and cancellation is kept.
+- **Q63.3** The status bar's counts say "paused by you" while Pause background I/O is on.
+- **Q63.4** Retry of a failed load whose folder is no longer selected is disabled, with "Select the folder in its
+  tab to load it again (Show in tab)", in v1.
 
-- **Q50.3** (S3-1) a HeLab source converts in the helper and saves only a TXY layer; text is written exactly
-  as today (temp or cache, beside per folder; Q19.1), and a load alone never writes text. Built (stage 3,
-  landed `d4f28f3`).
-- **Q50.4** (S3-2) every profile converts on read, the user's too; the profile is sent with the request
-  (A47.1, built).
-- **Q50.5** (S3-3) a shot's order: its TXY layer, then the raw layer, then the current HeLab text, then
-  converting the raw file; a damaged or still-changing text is never used.
-- **Q50.6** (S3-4) Live with a HeLab source converts new shots on read whatever Auto-convert says; the
-  toggle then means "also write TXY text", which its tooltip says (the label: Q50.2, open).
-- **Q50.7** (S3-5) a folder with raw files and no TXY counts its shots as loadable when its source allows
-  HeLab's; the tooltip and Folder details say "converted when loaded"; no new badge.
-- **Q50.8** (S3-6) a plot's TXY row and Folder details name an on-read shot "HeLab <tag>, converted from
-  raw" instead of a file name.
-- **Q50.9** (S4-1) switching a folder or Settings to "TXY only" never removes raw pulses by itself: HeLab
-  offers "Also remove HeLab's cached copy of this folder's raw pulses (N MB)? Your d files aren't touched.",
-  naming only copies, and every question that clears raw pulses calls them "HeLab's cached raw pulses". (HeLab
-  never modifies or removes raw `d*.txt` files, AGENTS.md; Tony's "helab should never remove d raw files" is
-  that rule.) Built in stage 4's first commit (`1ad31a9`, merged with stage 3).
-- **Q50.10** (S4-2) switching to "Raw only, convert on load" keeps the existing TXY layers; they go only by
-  Make room, a purge or Clear.
-- **Q50.11** (S4-3) a folder's own policy and TXY source apply to that folder only, not its subfolders (like
-  Don't cache).
-- **Q47.3** (S4-4) the cache policy's and the per-folder choices' wording as built: "Raw + what you load
-  (default)" / "Raw only, convert on load" / "TXY only (no raw)", and the right-click items as listed at
-  block 47.
-- **Q50.12** (P-1, the purge note's P~1) "Everything not used, checked or shown in the last N days" also takes
-  folder records and cached analysis, keeping only copies (built, A47.4).
-- **Q50.13** (P-2) one days box per row, Everything with its own (built).
-- **Q50.14** (V-2) after the switch-on, the `store_v4` row stays one release as a hidden fallback to
-  store-v3, then goes (as Q45.11).
-- **Q50.15** (V-3, shortened) store-v3 is read (Keep) through v0.0.8 only: Keep's read-through ends when
-  v0.0.9 starts, and from then on only "Clear old stores…" removes it, asked first. Nothing to build now.
-- **Q50.16** (V-4) no bulk import of store-v3 at the first start; folders seed when used, so no long
-  migration.
-- **Q50.17** (V-5) the release notes say that going back to v0.0.7 won't see what store-v4 cached.
-- **Q50.18** what Tony checks before store-v4 is switched on in the v0.0.8 PR (Q47.4), about 15 minutes: M44.1
-  and M47.1 on screen, and M47.2 and M42.1 on a lab PC with the switch on.
-- **Q38.1** built as decided (Retry, or HeLab's cache or temp folder instead): Converter UX, landed `ed7bcf9`.
-- **Q15.3** keep: `convert_low_hits` 100 hits, 0 off, once per shot.
-- **Q23.2, Q23.3, Q23.5** keep as built: Live collapses the whole left panel; no rows waits 20 s before it is
-  damaged; the Live line turns amber for no-hit shots.
-- **Q14.4** deferred until after caching v2's stage 3, since it changes with S3-5; stage 3 has landed, so it
-  stays open to be asked again (below).
-- **Overnight landings** when the landing rules hold (Converter UX, caching v2's A47 checkpoint and stage 3,
-  Live Scripts landed that night).
+## Live run (block 65; [log](sessions/2026-11-05-claude-live-run/README.md))
 
-Tony in Chat, 2026-11-03 morning (via CoCo; "50.1 a", "51.1 ok add to things I should check", "50.2 ok",
-"4. ok todo", "6. wait": the v0.0.8 PR waits for his word), on the morning summary:
+From Tony's live run (2026-11-05); the log's LR-n items name what each is for.
 
-- **Q50.1 (a):** under HeLab priority, store-v4 converts on read only the shots MATLAB's TXY lacks; HeLab only
-  converts every raw shot (built, `ced04aa`, SQ-1 `9be3e12`). (b), HeLab's conversion over MATLAB's with a
-  fallback, only if Tony asks later.
-- **Q51.1 (a):** with store-v4 on, each load's `raw_fill` lists the folder once more, as built for v0.0.8; Tony
-  checks it on the share with M47.2 before the switch-on, and (c) (the load hands `raw_fill` its listing)
-  follows only if that is slow.
-- **Q50.2** keep the "Auto-convert" label; its store-v4 tooltip explains.
-- **Q50.18:** the pre-switch-on check is on Tony's list (MANUAL_TODO, "Before store-v4 is switched on").
-- **The switch-on lands before the PR** (Tony in Chat via Side, 2026-11-03: "shall we merge v4 to v0.0.8 and
-  implement the features described in aeed904?"): `agent/v4-switch-on` landed `92f9d1a`, store-v4 on on
-  `dev/v0.0.8`; Q50.18's check still comes before the PR. Block 53 is built on this Mac ("you are the dev
-  computer (M4M)").
+- **Q65.1** How HeLab is distributed: **(b) decided** (Tony in Chat, 2026-11-05: "let's build the run from source
+  version first"): lab PCs run from source and update with git + uv; the frozen zips stay, with the update check
+  linking their download; their self-update later, once signing is settled.
+- **Q65.2** The Plot button's second name while a plot of that script is open (LR-2): **"New" with its tooltip,
+  decided** (Tony, 2026-11-05: "ok new with tooltip"); "Add" kept for comparing folders.
+- **Q65.3** What a source checkout updates to (LR-14): **decided** (Tony in Chat, 2026-11-05: "yes add settings
+  update from and defaults to whichever branch helab was run from source. if running the compiled version then
+  only checks and shows the releases"). A source checkout's Settings › General "Update from" defaults to the
+  branch HeLab runs from (fast-forward only, never past a commit whose CI isn't green on all three OSes), with
+  releases (tag to tag) to choose; a checkout on a tag (detached HEAD) defaults to releases. A compiled build only
+  checks and shows the releases (notify, with the download link). The venv is rebuilt only when
+  `requirements.lock` changed.
 
-Tony in Chat, 2026-11-03 afternoon (via CoCo; "yes" to Q55.1, Q55.3 and Q55.4, the fallback rule for Q55.2,
-"ok" to Q55.5–Q55.8), on the TXY Priority floor's questions (block 55; its
-[handoff](sessions/2026-11-03-claude-txy-priority/handoff.md); landed `9bf99ff`). Q55.9 was decided that evening (below).
+## App updates (block 68; [handoff](sessions/2026-11-05-claude-app-updates/handoff.md))
 
-- **Q55.1** convert on read only when no entry has a TXY file of the shot, with the own list's first HeLab entry
-  that can convert; it generalises Q50.1 (a), and the four modes behave as before.
-- **Q55.2** a list of several entries falls back per shot: its own list → the folder's list (for a plot) →
-  Settings' list → External → the newest current HeLab TXY of any profile. A one-entry list never falls back;
-  Live then offers "Convert with <tag>" when Auto-convert's profile isn't its entry. Convert on read only when
-  nothing in the chain has a file; origins record each shot's entry, the identity stays the list's.
-- **Q55.3** keep the `Conversion` entry, which follows Settings' conversion profile (the default list is
-  `[Conversion, External]`).
-- **Q55.4** Convert this folder… (right-click and File › Convert "<folder>"…): any profile, to HeLab's cache, its
-  temp folder or beside the raw files; the folder only.
-- **Q55.5** the fallback's "newest first" is the most recently converted TXY of each shot, not a fixed profile
-  order.
-- **Q55.6** HeLab priority and MATLAB priority are lists of two, so they fall back too (identities and saved
-  results' keys unchanged). Addendum (review TP-6): v0.0.7a1 may keep such a store-v3 dataset on a quick check
-  until HeLab's folders change or a full check, and this build keeps data saved before Q55.2 the same way;
-  nothing is mislabelled.
-- **Q55.7** Convert this folder… beside the raw files turns the folder's beside setting on and leaves it on
-  (as Folder details' offer does), said in the dialog's tooltip.
-- **Q55.8** Settings stores a mode with a pinned tag as `helab-only@m23v1`; v0.0.7a1 reads it as its default.
+Built in `ba22460`. Q68.1–Q68.6 and Q68.8 decided by Tony (Chat, 2026-11-05: "yes", "ok"); the rest built as proposed
+(Tony was told they were small and built so; say if one should change: each is one switch).
 
-Tony in Chat, 2026-11-03 evening (via CoCo), on the remaining questions:
+- **Q68.1** a checkout updates from the repo its branch tracks when that's a known repo, else `HeBECANU/HeLab`.
+- **Q68.2** branch mode moves to the newest commit whose own CI is green on all three OSes (pushes are grouped, so
+  most commits have no run of their own).
+- **Q68.3** a new version that hasn't confirmed its start in 3 min is rolled back only if it exited; a running HeLab
+  is never killed.
+- **Q68.4** Restore in branch mode moves the branch back (`git reset --keep`; refused with local changes).
+- **Q68.5** the venv is rebuilt when `requirements.lock` or `setup.py` changed (`REBUILD_FILES`).
+- **Q68.6** with no matching remote, fetch from the repo's URL without adding one.
+- **Q68.7** relaunch with the venv's Python, no console (as built).
+- **Q68.8** keep one previous commit and venv; the older venv is deleted once the new version has started
+  (`DELETE_OLDER_VENV`; AGENTS.md's housekeeping list).
+- **Q68.9** rebuild the compiled converter after an update if one was built before; a failure warns and uses NumPy
+  (as built).
+- **Q68.10** the startup-check switch doubles as "Don't offer updates"; Help › Check for Updates… stays (as built).
+- **Q68.11** `uv` is needed only when the venv must be rebuilt (as built).
+- **Q68.12** About keeps the provenance text plus three lines (as built).
 
-- **Q55.9 (a):** a list is counted after `Conversion` is filled in, so `[Conversion, m19v1]` with m19v1 as the
-  conversion profile reads as m19v1 only and doesn't fall back ("ok").
-- **Q56.2 (a):** a source run's Help opens `TonyXTYan/HeLab`'s manual ("ok").
-- **Q56.3:** the site's front page is the newest stable release, with a "no stable release yet" page until
-  there is one, and the pre-releases in the version menu; no dev channel (a dev manual is built locally,
-  `mkdocs serve`) ("just stable and pre-releases, dev we can just local compiled").
-- **Q48.1, Q48.4, Q48.5, Q48.6** as built ("ok").
-- **Q48.2 yes:** a raw read stopped early also sends a system notification, once per file.
-- **Q48.3:** `--yes` is replaced by `--output beside-forced` (like `cache-forced`): it writes beside even on a
-  share, skips the question and still logs a warning; plain `beside` on a share asks on a terminal and
-  otherwise falls back to HeLab's folder with a warning ("i thought instead of --yes we decided
-  beside-forced? ... still show a warning in cli anyways but skips confirmation").
-- **Q49.1, Q49.2** as built ("ok").
-- **Q56.1 Zensical:** the manual moves from Material for MkDocs (end of life 2027-05-05) to Zensical, keeping
-  offline search in the bundled copy, the version menu, dark mode and the rest ("ok use Zensical then, I want
-  offline search, version menu, dark mode, and other things"); checked on the Follow-ups floor before switching.
-  The check found Zensical's version menu works only through a mike fork not on PyPI, so Tony chose **(b)**
-  ("ok b"): Material for v0.0.8, with the search shim vendored so the bundled copy searches offline, and
-  Zensical once its versioning is native or on PyPI, before 2027-05-05.
-- **Q49.3 (b):** before importing a script folder (at start and on reload), HeLab try-imports it in a helper
-  process with a time limit and skips, with a message, one that hangs; the real import stays on the GUI
-  thread ("do b?", then "ok proceed 49.3b").
-- **Q58.3 (b)** (the Follow-ups review's FU-3): a stable release newer than the `pre-release` alias's target
-  removes the alias from the site's version menu, and the next pre-release brings it back; the alias isn't
-  pointed at `latest`, which would call the stable release a pre-release too ("b ok to land").
+## Folder info follow-ups (block 67; [handoff](sessions/2026-11-05-claude-folder-info/handoff.md))
 
-Built by the Follow-ups floor, landed `72ab47a`
-([handoff](sessions/2026-11-03-claude-followups/handoff.md)): Q48.2, Q48.3, Q49.3 (b), Q56.3 with Q58.3, and
-Q56.1 (b) (Zensical later, A58.1). Its open questions are block 58.
+All decided; built in `03f801e`. Tony left the looks to CoCo ("you can decide looks, I'll let you know if I see anything
+strange").
+
+- **Q67.1** the title "Folder info — <path>". **Q67.3** the data root in the header. **Q67.4** Folder details' link
+  shown with the Disk cache row. **Q67.5** sections: This session, Disk cache, Saved plot results, Flags, TXY list and
+  policy, Constants, Scan history, Converted TXY (CoCo).
+- **Q67.2** no per-folder Clear raw pulses in v1 (CoCo; superseded by Q67.6).
+- **Q67.6** per-folder Clear raw pulses (a), with Q64.6 (b)'s per-folder Clear of saved results and converted TXY, in
+  v1 (Tony: "implement now"); each asks first and names only copies.
+
+## Basic plots v2 (block 66; [handoff](sessions/2026-11-05-claude-basic-plots-v2/handoff.md))
+
+Q66.1–Q66.10 decided (Tony in Chat, 2026-11-05) and built in `559baa5`; Q66.11 and Q66.12 open.
+
+- **Q66.1** LR-12's repeated "Basic plots v1": answered by Tony's screenshot: no repeated entry (the four lines were
+  the four scripts); built as he asked (one "Basic Plots" entry, v2 above v1, only v2 open), with the Windows popup fix.
+- **Q66.2** v2's T/X/Y histograms and 3D scatter duplicate v1's for now ("then I'll start tweaking them").
+- **Q66.3** XY/XT/YT as three entries, with the DLD port's density options ("take inspiration from the DLD front
+  panel's XY XT YT plot").
+- **Q66.4** Shot time's line breaks at gaps over 10× the median interval ("ok").
+- **Q66.5** the group choice isn't remembered across restarts ("ok"; a preset saves a plot, not the group).
+- **Q66.6** an option to include events outside the cut along the summed axis, default off; no newest-shot highlight.
+- **Q66.7** Plot info closed by default ("ok").
+- **Q66.8** v2's PyQtGraph titles drop the input ("ok"; other plotting libraries surveyed: none added now).
+- **Q66.9** v1's plots get Plot info and the one-line dock too ("ok").
+- **Q66.10** "X axis: Shot ID / Shot time", axis "Shot ID" ("ok").
+- **Q66.11** (open) Datashader later, only if Live on very large folders (over about 10 M events per image) makes the
+  2D plots lag after A66.1. Proposed: not now; ask again with numbers from a real run.
+- **Q66.12** (open) Align the DLD port's "shot number" with v2's "Shot ID"? Proposed: yes, on a DLD floor, keeping
+  its parameter values (presets save them).
+
+## Folder info window (block 64; [plan](../roadmaps/folder-info.md))
+
+From Tony's live run (LR-5, 2026-11-05). The window, its three ways in, read only, one helper job and its eight
+sections are decided; the plan has each question's options and reasons.
+
+All eleven decided (Tony in Chat, 2026-11-05, his words quoted); the plan's "Decided" section has them in full.
+
+- **Q64.1** (a) a "Folder info…" link at the end of the Disk cache row.
+- **Q64.2** "ok": File › Folder info… on the current tab's selected folder, also with the explorer hidden,
+  disabled with none; ⌘I / Ctrl+I.
+- **Q64.3** (a) one window, showing the folder it was last opened for.
+- **Q64.4** "Live turns on auto refresh too, otherwise just a manual refresh button": while Live watches the
+  folder the window refreshes by itself (its memory parts on each Live check that brings shots, the store read
+  after each Live save); otherwise on open, Refresh, and after an action started from it.
+- **Q64.5** "ok": the buttons call the folder's existing actions, which ask as today.
+- **Q64.6** "a then b": no per-folder Clear in v1 (links to Settings); per-folder Clear of saved results and of
+  converted TXY, asking first, as a follow-up.
+- **Q64.7** "ok and careful about the window height, maybe opens to the side (extend info window width?)": as
+  proposed, store-v4 only; long sections must not make the window tall: it grows sideways (a detail pane to the
+  right, widening the window) rather than down.
+- **Q64.8** "yes (perhaps we need a export cached data copy button and user can manually restore a folder?)": as
+  proposed; the export is Q64.11.
+- **Q64.9** "this folder only, maybe later we can build this folder + N depth subfolders info panel? similar to
+  macOS summary info": this folder only in v1; a summary over the folder and N levels of subfolders (like
+  Finder's Show Summary Info) later.
+- **Q64.10** "yes in v0.0.9": a floor on this Mac.
+- **Q64.11** (a) decided (Tony, 2026-11-05: "64.11 a"). Export a copy of a folder's cached data so the user can restore it by hand (from Q64.8). The
+  raw layer keeps pulses in time order, not file order, so a rebuilt `d<N>.txt` isn't byte for byte the original,
+  though every converter gives the same TXY from it. Proposed: a follow-up after v1, "Export a copy…" in the
+  Only copy section, writing `d<N>.txt` from raw pulses and TXY text from TXY layers into a new folder the user
+  picks (never a source folder), with the existing `helab cache export` formats (npz, mat, csv) as options. Or:
+  (b) in v1, the existing npz/mat/csv export only; (c) not planned.
 
 ## v0.0.8 follow-ups (block 58)
 
@@ -325,52 +239,6 @@ are about the try-import of a script folder (Q49.3 (b)), and neither blocks the 
 - **Q58.2 The try-import's time limit** (`PROBE_SECONDS`, 10 s, counted from when the test process starts the
   import, so a slow start doesn't count). Options: (a) a constant; (b) a Settings › General row.
   **Proposed:** (a), the constant, until someone's script folder legitimately takes longer to import.
-
-## Documentation (block 54)
-
-- **Q54.1** before the v0.0.8 PR: (a) a docstring pass on the script-facing API with a check that keeps it
-  (A54.1), and (b) a user manual with MkDocs Material, an API reference from the docstrings (mkdocstrings) and
-  Help › User manual (A54.2) (Tony in Chat, 2026-11-03).
-- **Q54.2** the manual is published on GitHub Pages from `TonyXTYan/HeLab` (public, naming no person or lab
-  machine), one version per release (`mike`); `HeBECANU/HeLab` gets its own site when it is pushed there (Q54.4)
-  (Tony, 2026-11-03: "ok").
-- **Q54.3** the built manual is bundled in HeLab.app and the Windows zip, opened in the system browser when the
-  site can't be reached (Tony, 2026-11-03: "yes").
-- **Q54.4** Help › User manual opens the site of the repo the build came from (a release from `HeBECANU/HeLab`
-  opens `hebecanu.github.io/HeLab`), and the bundled copy when it can't be reached (Tony, 2026-11-03: "a").
-- **DM-1 (a)** the Pages deploy runs only on a published release (`docs-site.yml`, `release: published`), so an
-  abandoned draft never reaches the site (Tony, 2026-11-03; from the Docs floor's review).
-
-## TXY priority lists (block 53; [plan](../roadmaps/txy-priority.md))
-
-- **Q53.1** MATLAB's `d_txy_forc<N>.txt` is labelled "External (MATLAB converter)" in the UI (the label only; files keep their names) (Tony, 2026-11-03).
-- **Q53.2** a TXY choice is any ordered list of HeLab profiles' TXY and External, set globally, per folder and per plot ("for maximum creative freedom"); the four sources become lists ([plan](../roadmaps/txy-priority.md)).
-- **Q53.3** in v0.0.8, before the PR to `main`; built on the dev computer.
-
-Built by the TXY Priority floor, landed `9bf99ff`; its questions are block 55.
-
-## Caching v2 stage 2 (block 47)
-
-From the Caching v2 floor's [handoff](sessions/2026-10-31-claude-caching-v2/handoff.md) ("Step 7", Vault;
-stage 2 landed `1cd586c`, the switch off).
-
-Q47.3 (the design addendum's S~6: Settings › Cache's "Cache policy" combo, right-click "TXY for this
-folder…" ("This folder's tab and Live load:"; then "HeLab's TXY of the profile tagged:") and "Cache policy
-for this folder…" ("This folder's saves keep:"), each with "As Settings (every folder)" first; Folder
-details' "this folder: <source> (<tag>)" and "cache: <policy>") is decided as built (S4-4, Recently decided,
-block 50).
-
-## Quick Fixes 7 (block 38)
-
-From Quick Fixes 7's [handoff](sessions/2026-10-31-claude-quick-fixes-7/handoff.md) (Rivet on Ground,
-Codex's review of PR #10, six rounds; detail in its `notes.md`).
-
-Q38.1 is decided (Recently decided, 2026-11-02) and built (Converter UX, `ed7bcf9`).
-
-## UI polish (block 36)
-
-From the UI polish floor's [handoff](sessions/2026-10-30-claude-ui-polish/handoff.md) and Ibis's
-[review](sessions/2026-10-30-claude-ui-polish/review.md) (landed `c104502`).
 
 ## Converter stage 4, HeLab core (block 12)
 
@@ -393,26 +261,6 @@ From the `agent/txy-ui` and `agent/txy-live` handoffs (`sessions/2026-10-29-clau
   (`d4f28f3`): in store-v4, a folder whose source allows HeLab's counts its raw shots as "converted when
   loaded", from memory, but status and badges still come from MATLAB's TXY. **To ask again** now stage 3 is
   in: the proposal above stands (S3-5's count is its store-v4 form), or status waits for stage 5.
-
-Q15.3 (the low-count threshold) is decided: keep (Recently decided, block 50).
-
-## Caching after the converter (block 19; [audit](sessions/2026-10-29-claude-caching-audit/audit.md))
-
-Tony asked (Q14.5) to rethink caching now that HeLab converts raw files; the plan is
-[caching v2](../roadmaps/caching-v2.md), and the rest of blocks 19 and 22 is decided (Recently
-decided). **Tony, 2026-10-29: keep planning; no cache code until he gives an explicit go** (A19.1
-and A19.2 included). The go came on 2026-10-31 (Q28.1); A19.2 landed with caching v2's stage 0.
-
-Q19.1 is decided (Recently decided, 2026-11-02).
-
-## Converter follow-ups as built (block 23)
-
-From the `agent/txy-followups` handoff (`sessions/2026-10-29-claude-txy-followups/handoff.md`),
-landed `c718c71`. Q15.2 is superseded by Q18.3 (built), Q14.3 settled by Q18.2 (a profile by its tag),
-Q12.7 confirmed as Q18.6 (the patterns now tagged).
-
-Q23.2 (the whole left panel collapses while Live watches), Q23.3 (no rows waits 20 s before it is damaged)
-and Q23.5 (the Live line amber for no-hit shots) are decided: keep as built (Recently decided, block 50).
 
 ## Versions across machines (block 27)
 

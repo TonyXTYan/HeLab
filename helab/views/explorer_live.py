@@ -18,14 +18,14 @@ from PyQt6.QtWidgets import QInputDialog, QMenu, QMessageBox
 
 from helab.convert.profile import file_tag
 from helab.convert.raw import ReadStop
-from helab.utils import app_log, cache_location, events
+from helab.utils import activity, app_log, cache_location, events
 from helab.utils import folder_cache
 from helab.utils import txy_sources
 from helab.utils.folder_cache import Dataset, FolderCache
 from helab.utils.io_service import IORequest
 from helab.utils.settings_defaults import CONVERT_LOW_HITS_SETTING, read_setting, setting_default
 from helab.utils.settings_store import app_settings
-from helab.utils.time_format import relative_age
+from helab.utils.time_format import relative_age, shot_age
 from helab.views import explorer_convert, live_launch
 from helab.views.explorer_text import large_text, plural
 
@@ -46,9 +46,10 @@ ARM_AUTO_CONVERT = "Arm auto-convert"
 
 
 # Why a raw file isn't converted yet that is no news while Live watches: it was just written, or
-# changed between two checks (``io_ops.convert``'s ``shot_waiting`` reasons). Others wait for good,
-# re-checked only when the file changes (no final newline, off the trigger channel: Q12.5), or
-# until the clock or the share lets it be read (``future``, ``read_failed``).
+# changed between two checks (``io_ops.convert``'s ``shot_waiting`` reasons). Others wait longer: no final
+# newline or off the trigger channel (Q12.5) until the file changes or, unchanged for 20 s, it is damaged; one
+# that couldn't be read until it can or, unchanged for 20 s, it is unconvertible (``read_failed``); one dated
+# ahead until the clock catches up (``future``).
 CONVERT_SETTLING = ("settling", "changed")
 # A raw file unmodified for 20 s that still fails the format checks (``io_ops.convert.DAMAGED``, Q18.5):
 # its ``shot_unconvertible`` reason, and how its message starts (as FolderCache keeps it after auto-convert
@@ -65,9 +66,8 @@ def no_hits_text(shots: list[int]) -> tuple[str, str]:
     return (plural(len(shots), "shot") + " with no hits",
             f"No hits ({len(shots):,}): shot{'' if len(shots) == 1 else 's'} {numbers}. HeLab converted "
             "each to an empty TXY (0 bytes): its raw file holds no matched pulses (check the detector).")
-# How the Live line names raw files whose read stopped early (A37.1): one by name, several counted. Folder
-# details colours its Auto-convert row amber on either.
-READ_STOPPED = ("read stopped at line", "reads stopped early")
+# How the Live line names raw files whose read stopped early (A37.1; shared with Folder details' conversions).
+READ_STOPPED = explorer_convert.READ_STOPPED
 # What the Live line calls each place HeLab's TXY go (``convert_plan.output``).
 CONVERT_OUTPUTS = {"beside": "beside the raw files", "cache": "HeLab's disk cache folder",
                    "temp": "HeLab's temp folder"}
@@ -81,6 +81,7 @@ class AutoConvert:
     then reach the data through Live's next check."""
     started_at: float  # Wall time.
     request: bool = False  # A conversion in flight.
+    requested_at: float = -math.inf  # Monotonic: when it was asked for (Live's backstop).
     passes: int = 0
     ended_at: float = -math.inf  # Monotonic: when the last conversion ended.
     todo: int = 0  # The running conversion's shots to convert, and those done.
@@ -107,6 +108,8 @@ class AutoConvert:
     # unconvertible (message), kept while they stay unconvertible, the damaged ones among them (Q18.5)
     # named in ``damaged``; kept beside (shot: reason).
     waiting: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # Wall time: when the last conversion's summary came (what ``waiting`` is as of; None: none yet).
+    summary_at: float | None = None
     unconvertible: dict[str, str] = field(default_factory=dict)
     damaged: set[str] = field(default_factory=set)
     kept: dict[int, str] = field(default_factory=dict)
@@ -121,12 +124,37 @@ class AutoConvert:
         return {name: why for name, why in self.waiting.items() if why[0] not in CONVERT_SETTLING}
 
 
+# ``low_hits_threshold``'s value and the settings store it was read from (the test seam's file, else ""): the Live
+# line, Folder details and each converted shot ask for it, so it is read once, not with each render (a settings
+# read on the GUI thread: 28 of the lab's 70 stall stacks on 2026-11-11), until it is set here or Settings close
+# (``forget_low_hits``: after Save or Reset all). Each test's own settings file reads it afresh.
+_low_hits: tuple[str, int] | None = None
+
+
 def low_hits_threshold() -> int:
-    """Settings: a converted shot with fewer hits notifies (0: never)."""
+    """Settings: a converted shot with fewer hits notifies (0: never). From memory once read."""
+    global _low_hits
+    store = os.environ.get("HELAB_TEST_SETTINGS_FILE", "")
+    if _low_hits is not None and _low_hits[0] == store:
+        return _low_hits[1]
     try:
-        return max(0, int(read_setting(app_settings(), CONVERT_LOW_HITS_SETTING)))
+        value = max(0, int(read_setting(app_settings(), CONVERT_LOW_HITS_SETTING)))
     except (TypeError, ValueError, OverflowError):
-        return int(setting_default(CONVERT_LOW_HITS_SETTING))
+        value = int(setting_default(CONVERT_LOW_HITS_SETTING))
+    _low_hits = (store, value)
+    return value
+
+
+def set_low_hits_threshold(value: int) -> None:
+    """Save the low-count threshold (the Auto-convert menu's Notify…); ``low_hits_threshold`` reads it next."""
+    app_settings().setValue(CONVERT_LOW_HITS_SETTING, value)
+    forget_low_hits()
+
+
+def forget_low_hits() -> None:
+    """The next ``low_hits_threshold`` reads Settings again (the main window, as Settings close)."""
+    global _low_hits
+    _low_hits = None
 
 
 @dataclass(eq=False)
@@ -167,6 +195,7 @@ class LiveSession:
     listed_mtime: int | None = None
     next_at: float = 0.0  # Monotonic.
     new: int = 0  # New shots since Live started.
+    new_at: float | None = None  # Wall time: when the last new shot came in.
     unsettled: int = 0  # Files still being written at the last check.
     # New shots not yet in a save, and those in the save that runs (until it ends).
     unsaved: set[int] = field(default_factory=set)
@@ -184,6 +213,56 @@ class LiveSession:
     convert: AutoConvert | None = None
     # A conversion wrote a shot while a check ran: the next check starts at once.
     check_soon: bool = False
+    # Monotonic: when the last check, or save, was asked for (Live's backstop, ``LiveController._live_watch``).
+    check_started_at: float = field(default_factory=time.monotonic)
+    # ``latest_shot``'s answer and the data it is of, so the status bar's refresh doesn't search the
+    # metadata each time.
+    latest: tuple[Dataset, tuple[int, float | None, bool] | None] | None = None
+
+
+def latest_shot(session: LiveSession) -> tuple[int, float | None, bool] | None:
+    """The highest shot number Live holds, when it was taken and whether that is its TXY file's time (no
+    raw file), as ``DatasetView.shot_time`` has it, from the data in memory; None before the first shot."""
+    if session.latest is not None and session.latest[0] is session.dataset:
+        return session.latest[1]
+    found: tuple[int, float | None, bool] | None = None
+    if session.shots:
+        shot = max(session.shots)
+        metadata = session.dataset.metadata
+        # Both lists go up by shot, mostly: the latest is found near the end.
+        raw = next((entry[1] for entry in reversed(metadata.get("raw_times") or ())
+                    if isinstance(entry, (list, tuple)) and len(entry) == 2 and entry[0] == shot
+                    and type(entry[1]) is int), None)
+        txy = None if raw is not None else next(
+            (entry[2] for entry in reversed(metadata.get("fingerprint") or ())
+             if isinstance(entry, (list, tuple)) and len(entry) >= 3 and entry[0] == shot), None)
+        found = (shot, raw / 1e9, False) if raw is not None else (shot, int(txy) / 1e9, True) if txy is not None \
+            else (shot, None, False)
+    session.latest = (session.dataset, found)
+    return found
+
+
+def live_brief(session: LiveSession, name: str, now: float | None = None) -> str:
+    """The status bar's phrase for a Live session that is on (LR-9, Tony 2026-11-05): steady while it only
+    checks ("Live checking run_1 · 12 new shots"), changed while it reads, converts or saves new shots. It
+    ends with the latest shot and its age as of ``now`` (LR-11: "· latest shot 1235 · 12 s ago"), the one
+    part that ticks (the status bar's refresh)."""
+    convert = session.convert
+    if session.request == "check" and session.reading:
+        text = f"Live updating {name} · reading new shots"
+    elif convert is not None and convert.request and convert.todo:
+        text = f"Live auto-converting {name} · {convert.done:,} of {convert.todo:,}"
+    elif session.request == "save":
+        text = f"Live saving {name} · {plural(session.new, 'new shot')}"
+    else:
+        verb = "Live + auto-convert checking" if convert is not None else "Live checking"
+        text = f"{verb} {name} · {plural(session.new, 'new shot')}"
+    latest = latest_shot(session)
+    if latest is None:
+        return text
+    shot, taken, fallback = latest
+    return f"{text} · latest shot {shot}" + ("" if taken is None else f" · {shot_age(taken, fallback, now)}")
+
 
 # Work Offline: Live reads the folder, so it is off (cache-only browsing).
 OFFLINE_LIVE = "Live is off while working offline"
@@ -207,6 +286,11 @@ class LiveController:
     LIVE_REREAD_SECONDS = 300.0
     # How long the tab's Live line and Folder details say that shots were read again.
     LIVE_REREAD_NOTE_SECONDS = 60.0
+    # Live's backstop (``_live_watch``): how often it looks, and how long Live may go without asking for a check
+    # (at least this, and at least ``LIVE_STALL_INTERVALS`` check intervals) before it says so and asks for one.
+    LIVE_WATCH_SECONDS = 10.0
+    LIVE_STALL_SECONDS = 60.0
+    LIVE_STALL_INTERVALS = 4
 
     def __init__(self, explorer: FolderExplorer) -> None:
         # The tab, which owns this controller. Held weakly: a reference cycle would keep the tab's
@@ -224,6 +308,9 @@ class LiveController:
         self._live_timer = QTimer(explorer)
         self._live_timer.setSingleShot(True)
         self._live_timer.timeout.connect(self._live_tick)
+        self._watch_timer = QTimer(explorer)
+        self._watch_timer.setInterval(round(self.LIVE_WATCH_SECONDS * 1000))
+        self._watch_timer.timeout.connect(self._live_watch)
 
     @property
     def explorer(self) -> FolderExplorer:
@@ -234,6 +321,15 @@ class LiveController:
     def session(self, path: str) -> LiveSession | None:
         """The Live session of ``path``: watched, or with a save still to run or finish."""
         return self._live_sessions.get(path)
+
+    def sessions(self) -> list[LiveSession]:
+        """This tab's Live sessions, the watched one first, then those whose save hasn't ended (memory
+        only; the Activity window)."""
+        sessions = list(self._live_sessions.values())
+        if self.live is not None and self.live in sessions:
+            sessions.remove(self.live)
+            sessions.insert(0, self.live)
+        return sessions
 
     def watching(self, path: str | None) -> bool:
         """Live is on for ``path`` (checking, or stopped by an error until Retry)."""
@@ -304,7 +400,9 @@ class LiveController:
                 "loaded_at", 0):
             session.dataset, session.shots = dataset, set(dataset.data)
         session.on, session.error = True, ""
+        session.check_started_at = time.monotonic()
         self.live = session
+        self._watch_timer.start()
         if path in explorer.model.cache.auto_convert and session.convert is None:
             self._convert_on(session)
         # Live's first check is the folder's check now: an earlier failure's Retry is replaced by Live's.
@@ -326,6 +424,7 @@ class LiveController:
         self.live = None
         session.on = False
         self._live_timer.stop()
+        self._watch_timer.stop()
         if session.request == "check":
             session.request = ""  # Its cancellation below isn't an error.
             explorer.model.cache.cancel(explorer.live_owner, "load", session.path)
@@ -335,6 +434,11 @@ class LiveController:
         if save:
             self._live_save(session)
         self._live_forget(session)
+        activity.record(activity.Finished(
+            f"live:{explorer.live_owner}:{session.path}", "live", "Live", session.path, time.time(),
+            "failed" if session.error else "ok", session.error, session.started_at, (explorer.live_owner,),
+            route=activity.Route("live", explorer.live_owner, path=session.path),
+            details=(f"Checks: {session.checks:,} · new shots: {session.new:,}",)))
         logging.info("Live off: %s", session.path)
         self._live_changed()
 
@@ -412,7 +516,66 @@ class LiveController:
             self._live_halt(session, "Live check couldn't be queued — Retry")
             return
         session.request, session.reading = "check", False
+        session.check_started_at = time.monotonic()
         explorer._update_activity()
+
+    def stall_seconds(self) -> float:
+        """How long Live may go without asking for a check before its backstop steps in."""
+        return max(self.LIVE_STALL_SECONDS, self.LIVE_STALL_INTERVALS * self.explorer.model.cache.live_interval)
+
+    def _live_watch(self) -> None:
+        """Live's backstop, every ``LIVE_WATCH_SECONDS`` while Live is on: a check, save or conversion Live
+        thinks is in flight with none behind it in ``FolderCache`` (none queued, running or waiting its turn),
+        or no check timed at all, for ``stall_seconds``, is lost; it is logged with Live's state and Live
+        goes on (a check now; the conversion at the next tick). A request still there is its helper's to
+        time out (no progress: IOService), never replaced beside itself. Live stopped on an error waits for
+        Retry, and a converter question for its answer."""
+        explorer = self.explorer
+        session = self.live
+        if explorer.closed or session is None or session.error:
+            return
+        cache, path, now = explorer.model.cache, session.path, time.monotonic()
+        stall = self.stall_seconds()
+        convert = session.convert
+        if (convert is not None and convert.request and now - convert.requested_at > stall
+                and not cache.has_request(explorer.live_owner, "convert", path)):
+            logging.warning("Live auto-convert: no conversion of %s running for %.0f s, though one was asked for; "
+                            "converting again at the next check (%s)", path, now - convert.requested_at,
+                            self._live_state(session))
+            convert.request, convert.todo, convert.done = False, 0, 0
+            convert.ended_at = now
+        if now - session.check_started_at <= stall:
+            return
+        if session.request == "check":
+            lost = not cache.has_request(explorer.live_owner, "load", path)
+        elif session.request == "save":
+            lost = not (cache.has_request(explorer.live_save_owner, "load", path)
+                        or cache.save_deferred(explorer.live_save_owner, path))
+        else:
+            lost = not self._live_timer.isActive()
+        if not lost:
+            return
+        logging.warning("Live: no check started for %.0f s in %s; starting one (%s)", now - session.check_started_at,
+                        path, self._live_state(session))
+        if session.request == "save":
+            # Its shots wait for the next save (none of it runs: nothing to replace).
+            session.unsaved |= session.saving
+            session.saving = set()
+        session.request, session.reading, session.check_soon = "", False, False
+        self._live_next(0.0)
+        self._live_changed()
+
+    def _live_state(self, session: LiveSession) -> str:
+        """Live's state for the log (the backstop's warnings)."""
+        cache = self.explorer.model.cache
+        convert = session.convert
+        state = (f"request={session.request!r}, reading={session.reading}, check_soon={session.check_soon}, "
+                 f"timer={self._live_timer.isActive()}, checks={session.checks}, unsaved={len(session.unsaved)}, "
+                 f"saving={len(session.saving)}, interval={cache.live_interval:g} s")
+        if convert is None:
+            return state + ", auto-convert off"
+        return state + (f", convert request={convert.request}, error={convert.error!r}, question={self.box is not None}, "
+                        f"ended {time.monotonic() - convert.ended_at:.0f} s ago")
 
     def _live_save_blocked(self, session: LiveSession) -> str:
         """Why the folder's new shots can't be saved to the disk cache, in a few words for the
@@ -449,6 +612,7 @@ class LiveController:
         session.saving |= session.unsaved
         session.unsaved = set()
         session.request, session.reading = "save", False
+        session.check_started_at = time.monotonic()
         return True
 
     def _live_recent(self, session: LiveSession) -> list[int]:
@@ -595,6 +759,8 @@ class LiveController:
         changed = {int(entry["shot"]) for entry in reread}
         session.dataset, session.shots = dataset, set(dataset.data)
         session.new += len(new)
+        if new:
+            session.new_at = time.time()
         session.checks += 1
         session.checked_at, session.reading = time.time(), False
         session.seconds = event.get("live_seconds")
@@ -799,6 +965,11 @@ class LiveController:
         self.explorer.model.cache.set_convert_with(path, profile)
         self._live_changed()
 
+    def set_write_beside(self, path: str, on: bool) -> None:
+        """Write TXY beside the raw files in ``path``, as the Auto-convert menu sets it (asked first when turned on):
+        for the Folder info window's Flags (Q64.5)."""
+        self._set_write_beside(path, on)
+
     def _set_write_beside(self, path: str, on: bool) -> None:
         explorer = self.explorer
         name = os.path.basename(path.rstrip(os.sep)) or path
@@ -830,7 +1001,7 @@ class LiveController:
             self.explorer, "Low-count notifications",
             "Notify when a converted shot has fewer hits than (0: never):", low_hits_threshold(), 0, 10**9, 100)
         if accepted:
-            app_settings().setValue(CONVERT_LOW_HITS_SETTING, value)
+            set_low_hits_threshold(value)
             self._live_changed()
 
     def _convert_on(self, session: LiveSession) -> None:
@@ -865,12 +1036,29 @@ class LiveController:
         profile = cache.auto_convert_profile(session.path)
         if cache.converting_with(session.path, profile):
             return  # (Convert this folder… of another profile runs: Live's next tick converts, TP-5.)
+        # (Files found unreadable before this auto-convert began are tried again: a new Live session's first look.)
         if not cache.convert(self.explorer.live_owner, session.path, destination=destination,
-                             beside=None if destination is None else False, profile_used=profile):
+                             beside=None if destination is None else False, profile_used=profile,
+                             retry_unreadable_since=convert.started_at):
             convert.error = "the conversion couldn't be queued"
             logging.warning("Live auto-convert stopped for %s: %s", session.path, convert.error)
+            self._convert_stopped(session)
             return
         convert.request, convert.todo, convert.done = True, 0, 0
+        convert.requested_at = time.monotonic()
+
+    def _convert_stopped(self, session: LiveSession) -> None:
+        """Auto-convert stopped without a helper's failure (one couldn't be queued, or Work Offline refused it):
+        said in the session's history (the Activity window, Q62.4; a helper's failure IOService reports)."""
+        convert = session.convert
+        if convert is None:
+            return
+        live_owner = self.explorer.live_owner
+        activity.record(activity.Finished(
+            f"autoconvert:{live_owner}:{session.path}:{time.time()}", "live", "Auto-convert", session.path,
+            time.time(), "failed", convert.error, convert.started_at, (live_owner,),
+            route=activity.Route("autoconvert", live_owner, path=session.path),
+            details=(f"Converted {convert.converted:,} since it was turned on",)))
 
     def _share_answered(self, path: str, choice: str) -> None:
         """Live's auto-convert beside the raw files on a share (A39.5): beside (confirmed this session), HeLab's
@@ -946,6 +1134,7 @@ class LiveController:
         elif kind == "partial_removed":
             logging.info("Live auto-convert removed a leftover temporary TXY: %s", event["file"])
         elif kind == "convert_summary":
+            convert.summary_at = time.time()
             convert.waiting = {str(entry[0]): (str(entry[3]), str(entry[4])) if len(entry) >= 5 else ("", "")
                                for entry in event["waiting"]}
             # (A file skipped as unconvertible isn't sent again: its reason is the folder's, kept by FolderCache.)
@@ -964,6 +1153,7 @@ class LiveController:
         elif kind in ("done", "error", "cancelled", "offline"):
             if kind == "offline":
                 convert.error = "not while working offline"
+                self._convert_stopped(session)  # (No helper ran: IOService has no end to report.)
             elif kind == "error":
                 convert.error = str(event.get("message") or "the conversion failed").removesuffix(" — Retry")
             if kind != "offline":
@@ -995,18 +1185,6 @@ class LiveController:
                            int(event["raw_mtime_ns"])),
                       desktop=True, path=session.path, shot=int(event["shot"]), source="convert")
 
-    @staticmethod
-    def _notify_read_stopped(session: LiveSession, event: dict[str, Any], stop: ReadStop) -> None:
-        """A raw file whose read stopped early (A37.1): a system notification, once per file (its name, size
-        and mtime), as a damaged one's (Q48.2), since its TXY lacks the hits after that line."""
-        name = os.path.basename(session.path.rstrip(os.sep)) or session.path
-        raw_name = str(event["raw_name"])
-        events.notify(events.READ_STOPPED_RAW, f"{raw_name} in {name}: {stop.detail()}. Later shots go on.",
-                      title="HeLab: raw file read stopped early",
-                      key=(events.READ_STOPPED_RAW, session.path, raw_name, int(event["raw_size"]),
-                           int(event["raw_mtime_ns"])),
-                      desktop=True, path=session.path, shot=int(event["shot"]), line=stop.line, source="convert")
-
     def _converted(self, session: LiveSession, convert: AutoConvert, event: dict[str, Any]) -> None:
         """A shot converted: its TXY reaches the data through Live's next check (now, or as soon
         as the running one ends); a low-count one notifies (Q9.4), once per shot."""
@@ -1017,10 +1195,8 @@ class LiveController:
             convert.no_hits.add(shot)
         raw_name = str(event["raw_name"])
         convert.waiting.pop(raw_name, None)
-        if event.get("read_stop"):
-            convert.stopped[raw_name] = stop = ReadStop.of(event["read_stop"])
-            logging.warning("Live auto-convert: %s in %s: %s", raw_name, session.path, stop.detail())
-            self._notify_read_stopped(session, event, stop)
+        if event.get("read_stop"):  # (Logged and notified once per file, as Folder details' conversions do.)
+            convert.stopped[raw_name] = explorer_convert.note_read_stop(session.path, event, "Live auto-convert")
         else:
             convert.stopped.pop(raw_name, None)  # (Converted again, read to its end.)
         threshold = low_hits_threshold()
@@ -1066,11 +1242,8 @@ class LiveController:
                 parts.append(f"{len(stuck):,} waiting")
             if convert.damaged:
                 parts.append(f"{len(convert.damaged):,} damaged")
-            if len(convert.stopped) == 1:
-                name, stop = next(iter(convert.stopped.items()))
-                parts.append(f"{name} {stop.summary()}")
-            elif convert.stopped:
-                parts.append(f"{len(convert.stopped):,} {READ_STOPPED[1]}")
+            if stop_part := explorer_convert.read_stops_text(convert.stopped)[0]:
+                parts.append(stop_part)
             if empty_text:
                 parts.append(empty_text)
             if others := len(convert.unconvertible) - len(convert.damaged):
@@ -1100,10 +1273,8 @@ class LiveController:
             lines.append(f"This folder reads {file_tag(offer)} only (its TXY list), so the TXY Auto-convert writes "
                          f"with {self.explorer.model.cache.convert_profile_tag()} aren't read here. Auto-convert's "
                          f"menu › Convert with {file_tag(offer)}, for this session.")
-        if convert.stopped:
-            lines.append(f"Read stopped early ({len(convert.stopped):,}): " + "; ".join(
-                f"{name}: {stop.detail()}" for name, stop in sorted(convert.stopped.items())[:8])
-                + (" …" if len(convert.stopped) > 8 else ""))
+        if stop_line := explorer_convert.read_stops_text(convert.stopped)[1]:
+            lines.append(stop_line)
         settling = len(convert.waiting) - len(convert.stuck())
         if settling:
             lines.append(f"Being written: {plural(settling, 'raw file')} (converted once written)")
@@ -1121,6 +1292,10 @@ class LiveController:
             if entries:
                 lines.append(f"{title} ({len(entries):,}): " + "; ".join(entries[:8])
                              + (" …" if len(entries) > 8 else ""))
+        unreadable = self.explorer.model.cache.convert_unreadable.get(session.path, {})
+        if names := sorted(name for name in convert.unconvertible if name in unreadable):
+            lines.append(f"{', '.join(names[:8])}{' …' if len(names) > 8 else ''}: couldn't be read; Live off and on, "
+                         "or Convert this folder…, tries it again.")
         if convert.stuck():
             lines.append("A waiting file is checked again only when it changes.")
         if (instead := explorer_convert.instead_of_beside(session.path)) is not None:

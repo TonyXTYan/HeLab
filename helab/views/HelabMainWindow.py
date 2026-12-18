@@ -1,3 +1,4 @@
+import functools
 import gc
 import json
 import logging
@@ -13,7 +14,7 @@ from helab.utils.io_service import IORequest, delete_io_traces, get_io_service, 
 from helab.utils.folder_cache import OFFLINE_TOOLTIP, get_folder_cache, set_disk_budget, store_options
 from helab.utils.gui_watchdog import GUIWatchdog
 from helab.utils.lab_parameters import read_lab_constants
-from helab.utils import app_log, events, user_manual
+from helab.utils import activity, app_log, events, file_manager, gui_delivery, user_manual
 from datetime import datetime
 from typing import Any, Callable, Optional
 
@@ -47,22 +48,29 @@ from helab.views.CacheTab import read_result_reuse
 from helab.views.ClockSkewWarning import ClockSkewWarning
 from helab.views.OldLogs import OldLogs
 from helab.views.ElidedLabel import ElidedLabel
+from helab.views import explorer_live
 from helab.views.FolderDetailsPanel import FolderDetailsPanel
+from helab.views.FolderInfoWindow import FolderInfoSources, FolderInfoWindow
 from helab.views.HoverMenuToolButton import HoverMenuToolButton
 from helab.views.FolderExplorer import (
-    AUTO_LOAD_OFF_TOOLTIP, AUTO_LOAD_PAUSED, AUTO_LOAD_PAUSED_TOOLTIP, LARGE_TOOLTIP, REFUSED_TOOLTIP,
-    IO_SPINNER, FolderExplorer, paint_spinner,
+    AUTO_LOAD_OFF_TOOLTIP, AUTO_LOAD_PAUSED, AUTO_LOAD_PAUSED_TOOLTIP, FOLDER_INFO_SHORTCUT, LARGE_TOOLTIP,
+    REFUSED_TOOLTIP, IO_SPINNER, FolderExplorer, paint_spinner,
 )
 from helab.views.explorer_live import ARM_AUTO_CONVERT
 from helab.views.explorer_text import large_text
 from helab.views.FolderTabWidget import FolderTabWidget
 from helab.views import live_launch, state_dump
+from helab.views.ActivityWindow import ActivityActions, ActivitySources, ActivityWindow, ClickOpens
 from helab.views.MemoryUsageWindow import MemoryUsageWindow
 from helab.views.MissingShotsWindow import MissingShotsWindow
 from helab.views.QuitSaveDialog import QuitSaveDialog
 from helab.views.RootDuplicatesWindow import RootDuplicatesWindow
 from helab.views.SettingsDialog import SettingsDialog, read_settle_seconds
 from helab.views.DebugIconsWindow import DebugIconsWindow
+from helab.updates import launch as update_launch, settings as update_settings
+from helab.updates.check import UpdateCheck, describe as describe_updates
+from helab.updates.dialog import UpdateWindow
+from helab.updates.versions import Offer
 
 # QtWebEngine must be imported before the QApplication exists; main.py imports this module first.
 from PyQt6.QtWebEngineWidgets import QWebEngineView  # noqa: F401
@@ -80,6 +88,12 @@ REFRESH_TOOLTIP = ("Refresh folder list\nUpdate folder names and expanded folder
                    "Use Check folder status to update counts and status.")
 
 
+# The status bar message's tooltip ends with this: a click opens Activity (Q62.1).
+ACTIVITY_HINT = "Click for Activity"
+# Started by the updater: how long to look for its run's outcome (it records it right after seeing the started mark).
+UPDATE_OUTCOME_WAIT_S = 20.0
+
+
 class HelabMainWindow(QMainWindow):
     DEFAULT_WIDTH = 1600
     DEFAULT_HEIGHT = 900
@@ -93,6 +107,7 @@ class HelabMainWindow(QMainWindow):
 
     INTERVAL_UPDATE_STATUS_BAR_LEFT = 100
     INTERVAL_UPDATE_STATUS_BAR_RIGHT = 1000
+    MEMORY_LOG_SECONDS = 60  # While Live is on (``log_memory``).
     INTERVAL_UPDATE_CENTRAL_LOADING_INDICATOR = 100
 
 
@@ -127,6 +142,16 @@ class HelabMainWindow(QMainWindow):
         self._setup_central_widgets()
         self._start_with_rhi_surface()
 
+        # App updates (roadmaps/app-updates.md): the status from the cached replies now; the startup check is
+        # scheduled by ``main`` (never by a window a test makes), the manual one by Help › Check for Updates….
+        self.update_check = UpdateCheck(APP_BUILD_INFO, app_folder(), self)
+        self.update_window: UpdateWindow | None = None
+        # Update and restart, Restore previous version (a source checkout): the updater's dry run, then its start.
+        self.update_launcher = update_launch.UpdateLauncher(APP_BUILD_INFO, app_folder(), self)
+        self.update_launcher.planned.connect(self._update_planned)
+        self.update_launcher.ready.connect(self._quit_for_update)
+        self.update_launcher.failed.connect(self._update_failed)
+        self._update_asked: update_launch.Asked | None = None
         self.status_bar = QStatusBar()
         self._create_status_bar()
 
@@ -137,6 +162,8 @@ class HelabMainWindow(QMainWindow):
             sys.exit(1)
         self.menu_bar: QMenuBar = menubar
         self.create_menus()
+        self.update_check.changed.connect(self._update_status_changed)
+        self._update_status_changed()
 
         # The disk cache's questions (Make room, Save update, 80% full), one at a time.
         cache = get_folder_cache(get_io_service())
@@ -162,6 +189,20 @@ class HelabMainWindow(QMainWindow):
         self.roots_button.clicked.connect(lambda: self.review_root(None))
         cache.rootDuplicatesChanged.connect(self._update_roots_button)
         self.plots.setup_ram_budget(cache, app_settings())
+        # Activity (Q62.1–Q62.5): one window, hidden until asked for; it does nothing while hidden. The
+        # session's warnings are kept in memory for its details pane from the start.
+        activity.install_log_lines()
+        sources = ActivitySources(get_io_service(), cache, self._activity_tabs, self._activity_runners,
+                                  self._activity_plots, lambda: self.panel_right_bottom_script_selector)
+        self.activity_window = ActivityWindow(sources, ActivityActions(
+            sources, self._activity_show_tab, self._activity_show_plot, self._activity_open_log,
+            self._activity_run_plot, self.panel_right_bottom_script_selector.reload_scripts), self)
+        self._activity_click = ClickOpens(self.show_activity_window, self)
+        # Folder info (Q64.3): one window, hidden until asked for; it reads nothing while hidden.
+        self.folder_info_window = FolderInfoWindow(FolderInfoSources(
+            cache, self._activity_tabs, self.current_explorer, self._folder_info_plots, self._folder_info_scripts,
+            self._folder_info_settings, self.review_root), self)
+        self.status_bar_message_left.installEventFilter(self._activity_click)
         # The plots open last time reopen at start (Settings → General), after the first tab
         # opens; recorded as plots open and close, and at quit. Presets of a folder and its plots.
         self.plot_reopen = PlotReopen(self.plots, self.panel_right_bottom_script_selector)
@@ -173,6 +214,7 @@ class HelabMainWindow(QMainWindow):
 
         # Create Left Panel (File Tree View)
         self.tab_widget.currentChanged.connect(self.on_current_tab_changed)
+        self.tab_widget.currentChanged.connect(self.update_folder_info_action)  # (Its shortcut needs it current.)
 
         # Delay the execution of add_new_folder_explorer_tab until the GUI is loaded
         QTimer.singleShot(10, self._open_first_tab)
@@ -230,6 +272,13 @@ class HelabMainWindow(QMainWindow):
         self.io_trace_label = identify(QLabel("● I/O trace"), "status_io_trace")
         self.io_trace_label.hide()
         self.status_bar.addPermanentWidget(self.io_trace_label)
+        # Shown while an update is available and not skipped; opens the update window.
+        self.update_button = identify(QToolButton(), "update_available", "Update available",
+                                      "Show the HeLab update that is available")
+        self.update_button.setAutoRaise(True)
+        self.update_button.hide()
+        self.update_button.clicked.connect(self.show_update_window)
+        self.status_bar.addPermanentWidget(self.update_button)
         self.status_bar.addPermanentWidget(self.status_bar_message_right)
         self.status_bar_message_right.setToolTip("(App resource usage) / (system total resource usage)")
 
@@ -244,6 +293,10 @@ class HelabMainWindow(QMainWindow):
         self.status_timer_cpu_ram = QTimer(self)
         self.status_timer_cpu_ram.timeout.connect(self.update_status_bar_right)
         self.status_timer_cpu_ram.start(self.INTERVAL_UPDATE_STATUS_BAR_RIGHT)
+        # While Live is on, one memory line a minute in the log: whether memory grows before a crash (LR-15).
+        self.memory_log_timer = QTimer(self)
+        self.memory_log_timer.timeout.connect(self.log_memory)
+        self.memory_log_timer.start(self.MEMORY_LOG_SECONDS * 1000)
         # Deletes the old diskcache folders and expired cache files in a helper.
         get_folder_cache(get_io_service()).clean_up_cache()
         if cache_dir_refused():
@@ -312,6 +365,58 @@ class HelabMainWindow(QMainWindow):
         self.action_convert_folder.setToolTip(f"{path}\n" + (f"Not now: {why}" if why else
                                               "Its raw files to HeLab's TXY, with a profile you pick (this folder only)"))
 
+    def update_folder_info_action(self, *_: object) -> None:
+        """File › Folder info…: for the current tab's selected folder, disabled with none (memory only). Also on
+        tab and selection changes, since its shortcut works without the menu showing."""
+        if not hasattr(self, "action_folder_info"):
+            return
+        target = self._place_root_target()
+        self.action_folder_info.setEnabled(target is not None)
+        self.action_folder_info.setToolTip(f"{target[1]}\nEverything HeLab holds and knows about this folder"
+                                           if target is not None else "Open a folder tab first")
+
+    def folder_info_in_current_tab(self) -> bool:
+        """File › Folder info… and ⌘I: the window for the current tab's selected folder."""
+        target = self._place_root_target()
+        if target is None:
+            return False
+        self.show_folder_info(target[1], target[0])
+        return True
+
+    def show_folder_info(self, path: str, explorer: FolderExplorer | None = None) -> None:
+        """The Folder info window (one), retargeted on ``path`` (Q64.3)."""
+        if self._closing or not path:
+            return
+        self.folder_info_window.show_folder(path, explorer)
+
+    def _folder_info_plots(self, path: str) -> tuple[str, ...]:
+        """The titles of the plots open on ``path`` (memory only)."""
+        from helab.utils.folder_cache import FolderCache
+        key, titles = FolderCache.key(path), []
+        for instance in self.panel_right_bottom_script_selector.instances():
+            try:
+                same = FolderCache.key(instance.path) == key
+            except Exception:  # (A plot that hasn't run yet has no folder.)
+                continue
+            if same:
+                titles.append(instance.dock_widget.windowTitle() if instance.dock_widget is not None else instance.name)
+        return tuple(titles)
+
+    def _folder_info_scripts(self) -> dict[str, str]:
+        """The loaded scripts' names by analysis ID, for saved results."""
+        manager = self.panel_right_bottom_script_selector.script_manager
+        return {metadata.identity().analysis_id: metadata.name for group in manager.get_groups()
+                for metadata in manager.get_scripts_in_group(group)}
+
+    def _folder_info_live_changed(self) -> None:
+        """A tab's Live started or stopped: Folder info's header and This session follow."""
+        window = getattr(self, "folder_info_window", None)  # (Not made yet while the window is built.)
+        if window is not None:
+            window.live_changed()
+
+    def _folder_info_settings(self, tab: str, root: str = "") -> None:
+        self.show_settings_dialog(tab=tab, root=root)
+
     def convert_folder_in_current_tab(self) -> bool:
         """As the tree's Convert this folder… does, for the current tab's selected folder."""
         target = self._place_root_target()
@@ -337,18 +442,24 @@ class HelabMainWindow(QMainWindow):
         if self._status_notice is not None and time.monotonic() > self._status_notice[1]:
             self._status_notice = None
         notice = self._status_notice[0] if self._status_notice else ""
-        app = service.activity_counts()
+        quiet = self._live_quick()
+        app = service.activity_counts(quiet)
+        if app == "Ready" and any(explorer.live is not None for _, explorer in self._explorers()):
+            app = ""  # (Live's phrase says what runs: LR-9.)
         self.status_bar_message_left.setText("  │  ".join(filter(None, (notice, tab, app))))
         # A load's tooltip already lists the queue and this tab's background loads.
         loading = bool(explorer and explorer.loading)
         summary = service.activity_summary()
         self.status_bar_message_left.setToolTip("\n\n".join(filter(None, (
+            explorer.activity_folder if explorer else "",
             explorer.loading_tooltip if explorer and loading else "",
             explorer.activity_text if explorer else "",
             explorer.activity_tooltip if explorer and not loading else "",
             "" if summary == "Ready" else summary,
-            "" if loading else service.queue_tooltip()))))
-        busy = bool(explorer and explorer.activity_busy or service.active or service.pending or service.retired)
+            "" if loading else service.queue_tooltip(),
+            ACTIVITY_HINT))))
+        busy = bool(explorer and explorer.activity_busy
+                    or any(not quiet(r) for r in (*service.active, *service.pending, *service.retired)))
         self.status_bar_spinner_angle = (self.status_bar_spinner_angle + 30) % 360 if busy else 0
         self.status_bar_spinner.setPixmap(self._spinner_pixmap() if busy else QPixmap())
         # The selected load's progress; its counts are in the explorer's summary.
@@ -423,9 +534,16 @@ class HelabMainWindow(QMainWindow):
             self.action_convert_folder.setEnabled(False)  # Until the menu shows (aboutToShow).
             self.action_convert_folder.triggered.connect(self.convert_folder_in_current_tab)
             menu_file.addAction(self.action_convert_folder)
+            # Q64.2: Folder info… for the tab's selected folder, also with the explorer hidden; ⌘I / Ctrl+I.
+            self.action_folder_info = QAction(" Folder info…", self)
+            self.action_folder_info.setShortcut(QKeySequence(FOLDER_INFO_SHORTCUT))
+            self.action_folder_info.setEnabled(False)  # Until a tab shows (``update_folder_info_action``).
+            self.action_folder_info.triggered.connect(self.folder_info_in_current_tab)
+            menu_file.addAction(self.action_folder_info)
             menu_file.setToolTipsVisible(True)
             menu_file.aboutToShow.connect(self.update_place_root_action)
             menu_file.aboutToShow.connect(self.update_convert_folder_action)
+            menu_file.aboutToShow.connect(self.update_folder_info_action)
 
             # Cache-only browsing (D2): no source folder or server is read while it is on.
             self.action_work_offline = QAction(" Work Offline", self)
@@ -563,6 +681,15 @@ class HelabMainWindow(QMainWindow):
         else:
             logging.error("menu_debug is None")
 
+        # Window › Activity (Q62.1): every task HeLab runs; a click on the status bar's message opens it too.
+        menu_window = self.menu_bar.addMenu("Window")
+        if menu_window is not None:
+            self.action_activity = QAction("Activity", self)
+            self.action_activity.setObjectName("window_activity")
+            self.action_activity.setToolTip("Every task HeLab runs, its state and this session's history")
+            self.action_activity.triggered.connect(self.show_activity_window)
+            menu_window.addAction(self.action_activity)
+
         menu_help = self.menu_bar.addMenu("Help")
         if menu_help is not None:
             action_manual = QAction("User manual", self)
@@ -570,6 +697,25 @@ class HelabMainWindow(QMainWindow):
             action_manual.setToolTip("Open HeLab's user manual in your web browser")
             action_manual.triggered.connect(self.open_user_manual)
             menu_help.addAction(action_manual)
+            # Shown only while an update is available (its text names it); both open the update window.
+            self.action_update_available = QAction("An update is available…", self)
+            self.action_update_available.setObjectName("help_update_available")
+            self.action_update_available.setVisible(False)
+            self.action_update_available.triggered.connect(self.show_update_window)
+            menu_help.addAction(self.action_update_available)
+            self.action_check_updates = QAction("Check for Updates…", self)
+            self.action_check_updates.setObjectName("help_check_updates")
+            self.action_check_updates.setToolTip("Ask GitHub whether a newer HeLab is available")
+            self.action_check_updates.triggered.connect(self.check_for_updates)
+            menu_help.addAction(self.action_check_updates)
+            self.action_restore_previous = QAction("Restore previous version…", self)
+            self.action_restore_previous.setObjectName("help_restore_previous")
+            self.action_restore_previous.setToolTip("Go back to the version HeLab had before its last update, "
+                                                    "and its venv; HeLab quits and starts again")
+            self.action_restore_previous.triggered.connect(self.restore_previous_version)
+            menu_help.addAction(self.action_restore_previous)
+            menu_help.aboutToShow.connect(self._update_restore_action)
+            self._update_restore_action()
             action_about = QAction("About HeLab", self)
             action_about.triggered.connect(self.show_about_dialog)
             menu_help.addAction(action_about)
@@ -846,7 +992,146 @@ class HelabMainWindow(QMainWindow):
         return QFileDialog.getSaveFileName(self, caption, suggested, filter)[0]
 
     def show_about_dialog(self) -> None:
-        QMessageBox.about(self, "About HeLab", APP_BUILD_INFO.description())
+        """The build's provenance, then the version status, the update mode and the last check (memory only)."""
+        check = getattr(self, "update_check", None)
+        lines = "\n".join(f"{label}: {text}" for label, text in describe_updates(check)) if check else ""
+        QMessageBox.about(self, "About HeLab", APP_BUILD_INFO.description() + (f"\n\n{lines}" if lines else ""))
+
+    def show_update_window(self) -> None:
+        """The update window (one, modeless): what the last check found."""
+        if self.update_window is None:
+            source = update_settings.is_source(APP_BUILD_INFO)
+            self.update_window = UpdateWindow(self.update_check, self,
+                                              update=self._update_from_window if source else None)
+        self.update_window.show()
+        self.update_window.raise_()
+        self.update_window.activateWindow()
+
+    def check_for_updates(self) -> None:
+        """Help › Check for Updates…: the window, and a check (one at a time; it never waits)."""
+        self.show_update_window()
+        self.update_check.start(manual=True)
+
+    def _asked(self, offer: Offer | None, stash: bool, mode: str = "") -> update_launch.Asked:
+        chosen = self.update_check.settings()
+        return update_launch.Asked(offer, mode or chosen.mode, chosen.repository, APP_BUILD_INFO.branch, stash)
+
+    def _update_from_window(self, offer: Offer, stash: bool, confirmed: bool) -> None:
+        """Update and restart: the dry run first (the window shows it), then, confirmed, the updater itself."""
+        asked = self._asked(offer, stash)
+        self._update_asked = asked
+        if confirmed:
+            self.update_launcher.start(asked)
+        elif not self.update_launcher.dry_run(asked) and self.update_window is not None:
+            self.update_window.plan_ready({"ok": False, "refusals": ["The updater is already running."]})
+
+    def _quit_note(self) -> str:
+        """What quitting for an update does first (the normal quit path: Live off, saves finished)."""
+        live = sum(1 for _, explorer in self._explorers() if explorer.live is not None)
+        note = "Unsaved work is saved first, as when quitting"
+        if live:
+            note += f"; Live is on in {live} tab{'' if live == 1 else 's'}: it stops and its new shots are saved"
+        return note + "."
+
+    def _update_planned(self, result: dict[str, Any]) -> None:
+        asked = self._update_asked
+        if asked is None:
+            return
+        if asked.offer is not None:
+            if self.update_window is not None:
+                self.update_window.plan_ready(result, self._quit_note())
+            return
+        refusals = [str(r) for r in result.get("refusals") or []]
+        if refusals:
+            QMessageBox.warning(self, "Restore previous version", "Can't restore: " + " ".join(refusals))
+            return
+        steps = "; ".join(str(step) for step in result.get("steps") or [])
+        box = QMessageBox(QMessageBox.Icon.Question, "Restore previous version",
+                          f"{steps}. HeLab quits and starts again. {self._quit_note()}",
+                          QMessageBox.StandardButton.Cancel, self)
+        restore = box.addButton("Quit and restore", QMessageBox.ButtonRole.AcceptRole)
+        identify_buttons(box, "restore_previous")
+        box.exec()
+        if box.clickedButton() is restore and not self._closing:  # (Closed meanwhile: nothing starts, GT-14.)
+            self.update_launcher.start(asked)
+
+    def restore_previous_version(self) -> None:
+        """Help › Restore previous version…: the dry run, a question, then the updater."""
+        kept = update_launch.previous_kept(app_folder())
+        if not kept or not update_settings.is_source(APP_BUILD_INFO):
+            QMessageBox.information(self, "Restore previous version", "No previous version of HeLab is kept.")
+            return
+        self._update_asked = self._asked(None, False, str(kept.get("mode", "")))
+        if not self.update_launcher.dry_run(self._update_asked):
+            QMessageBox.information(self, "Restore previous version", "The updater is already running.")
+
+    def _update_restore_action(self) -> None:
+        self.action_restore_previous.setEnabled(
+            update_settings.is_source(APP_BUILD_INFO) and bool(update_launch.previous_kept(app_folder())))
+
+    def _quit_for_update(self) -> None:
+        """The updater holds HeLab's process: quit as File › Quit does (Live off, saves finished first)."""
+        logging.info("Quitting for the update")
+        self.close()
+
+    def _update_failed(self, reason: str) -> None:
+        QMessageBox.warning(self, "HeLab update", reason)
+
+    def after_start(self) -> None:
+        """At start (``main``, once the event loop turns): the started mark, when an updater started this HeLab,
+        then the last update's outcome, once. The updater records an update's outcome only after it sees the mark,
+        so a HeLab it started polls for its own run's outcome (never waits)."""
+        self.show_last_update(update_launch.mark_started(app_folder()))
+
+    def show_last_update(self, token: str = "") -> None:
+        """The last update's outcome, once (with ``token``: that updater's, polled for up to
+        ``UPDATE_OUTCOME_WAIT_S``), and the updater's leftovers tidied."""
+        update_launch.tidy(app_folder())
+        self._outcome_token = token
+        self._outcome_deadline = time.monotonic() + UPDATE_OUTCOME_WAIT_S
+        if self._take_last_update() or not token:
+            return
+        self._outcome_timer = QTimer(self)
+        self._outcome_timer.setInterval(250)
+        self._outcome_timer.timeout.connect(self._poll_last_update)
+        self._outcome_timer.start()
+
+    def _poll_last_update(self) -> None:
+        if (self._take_last_update() or time.monotonic() > self._outcome_deadline) and self._outcome_timer:
+            self._outcome_timer.stop()
+
+    def _take_last_update(self) -> bool:
+        found = update_launch.take_last_outcome(app_folder(), self._outcome_token)
+        if not found:
+            return False
+        if key := update_launch.restored_key(found):
+            self.update_check.skip(key)  # (What Restore left isn't offered straight back.)
+        fine, text = update_launch.outcome_words(found)
+        logging.info("Last update: %s", text)
+        if fine:
+            self.show_status_notice(text, 30.0)
+        else:
+            QTimer.singleShot(0, lambda: QMessageBox.warning(self, "HeLab update", text))
+        return True
+
+    def _update_status_changed(self) -> None:
+        """The status-bar mark and Help's entry, from memory."""
+        found = self.update_check.status
+        offer = found.offer if found.available else None
+        self.update_button.setVisible(offer is not None)
+        self.action_update_available.setVisible(offer is not None)
+        if offer is None:
+            return
+        self.update_button.setText(f"⬆ {offer.label}")
+        self.update_button.setToolTip(f"{found.text}. Update available: {offer.label}. Click for details.")
+        self.action_update_available.setText(
+            f"HeLab {offer.label} is available…" if offer.release is not None
+            else f"{offer.label.split(' +')[0]} has newer commits ({offer.ahead})…")
+
+    # The last update's outcome at start: the updater's token that started this HeLab, and the poll for it.
+    _outcome_token = ""
+    _outcome_deadline = 0.0
+    _outcome_timer: QTimer | None = None
 
     # Help › User manual's site check under way: its reply and the targets it chooses between.
     _manual_check: tuple[Any, user_manual.ManualTargets] | None = None
@@ -914,6 +1199,12 @@ class HelabMainWindow(QMainWindow):
                 or event["kind"] not in ("trace_folder", "error")):
             return
         self._trace_check = None
+        # Its questions and notes wait until this delivery has returned (GT-1).
+        gui_delivery.outside(functools.partial(self._trace_checked, event))
+
+    def _trace_checked(self, event: dict[str, Any]) -> None:
+        if self._closing:
+            return
         if event["kind"] == "error":
             self._refuse_io_trace(f"HeLab couldn't check its temp folder {DIR_TEMPS}: {event.get('message', '')}")
             return
@@ -954,17 +1245,15 @@ class HelabMainWindow(QMainWindow):
         return box.clickedButton() is delete
 
     def _show_io_trace_folder(self) -> None:
-        from PyQt6.QtGui import QDesktopServices
         folder = io_trace_folder(DIR_TEMPS)
         os.makedirs(folder, exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+        file_manager.show(folder)
 
     def _show_log_folder(self) -> None:
         """Help › Show log folder: the app folder's ``logs``, where each HeLab writes its log."""
-        from PyQt6.QtGui import QDesktopServices
         folder = app_log.log_folder(app_folder())
         os.makedirs(folder, exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+        file_manager.show(folder)
 
     def _on_drive_result(self, request: IORequest, event: dict[str, Any]) -> None:
         if self._closing or request.owner != self._drive_owner or event["kind"] != "drives":
@@ -983,9 +1272,9 @@ class HelabMainWindow(QMainWindow):
                 logging.info(f"{r = }")
 
 
-    def show_settings_dialog(self, purge: bool = False, *, tab: str = "") -> None:
+    def show_settings_dialog(self, purge: bool = False, *, tab: str = "", root: str = "") -> None:
         """Settings, modal: at its Cache tab's Remove old entries (``purge``), or at the tab titled
-        ``tab`` (Debug › Settings Tab)."""
+        ``tab`` (Debug › Settings Tab), with the data root ``root`` (its UUID) selected in Data roots."""
         if self._closing or QApplication.activeModalWidget() is not None:
             return
         cache = get_folder_cache(get_io_service())
@@ -996,7 +1285,11 @@ class HelabMainWindow(QMainWindow):
             self.settings_dialog.show_purge()
         elif tab:
             self.settings_dialog.show_tab(tab)
+        if root and roots is not None:
+            roots.select_root(root)
         self.settings_dialog.exec()
+        if self._closing:
+            return  # (Closed meanwhile, e.g. for an update: nothing more starts, GT-14.)
         self._set_root_window_modality(Qt.WindowModality.NonModal)  # Review… from Settings made it modal.
         settings = app_settings()
         self.apply_load_mode(read_load_mode(settings))
@@ -1029,6 +1322,8 @@ class HelabMainWindow(QMainWindow):
             budget.auto_reload = read_plot_auto_reload(settings)
             budget.check()  # The plots' share of a new budget.
         self.apply_auto_scan_visible(read_setting(settings, AUTO_SCAN_VISIBLE_SETTING, typed=True))
+        if (check := getattr(self, "update_check", None)) is not None:  # (A test's window may have none.)
+            check.settings_changed()
 
     @staticmethod
     def _apply_live_settings(settings: QSettings) -> None:
@@ -1037,6 +1332,7 @@ class HelabMainWindow(QMainWindow):
         cache.live_interval = read_live_interval(settings)
         cache.live_autosave_shots = read_live_autosave(settings)
         get_io_service().settle_seconds = read_settle_seconds(settings)
+        explorer_live.forget_low_hits()  # (Read from memory between: Save or Reset all may have changed it.)
 
     def show_status_notice(self, text: str, seconds: float = 10.0) -> None:
         self._status_notice = (text, time.monotonic() + seconds)
@@ -1047,6 +1343,87 @@ class HelabMainWindow(QMainWindow):
         if not paused and not cache.disk_nearly_full():
             self.show_status_notice("Disk cache below 80% — automatic loading resumed")
         self._update_folder_details()
+
+    def show_activity_window(self) -> None:
+        """Window › Activity, and a click on the status bar's message (Q62.1)."""
+        self.activity_window.show_window()
+
+    def _activity_tabs(self) -> list[tuple[str, FolderExplorer]]:
+        return [(self.tab_widget.tabText(index), explorer) for index, explorer in self._explorers()
+                if not explorer.closed]
+
+    def _activity_runners(self) -> list[Any]:
+        from helab.analysis.runner import get_analysis_runner
+        return list(dict.fromkeys([get_analysis_runner(), *(instance.runner for instance in
+                                                            self.panel_right_bottom_script_selector.instances())]))
+
+    def log_memory(self) -> str:
+        """While Live is on: one log line of the process's RSS, the RAM budget's use, the results kept, the
+        open plots and each watched folder's shots and newest revision (LR-15); "" (nothing logged) else."""
+        lives = [explorer.live for _, explorer in self._explorers() if explorer.live is not None]
+        if not lives or self._closing:
+            return ""
+        from helab.analysis.budget_core import Usage
+        budget = self.plots.ram_budget
+        cache = self.plots.folder_cache()
+        usage = budget.measure() if budget is not None else Usage(cache.memory_usage()[1], cache.plot_bytes(),
+                                                                   cache.max_data_bytes)
+        kept = {id(runner.results): runner.results for runner in self._activity_runners()}
+        counts = [results.usage() for results in kept.values()]
+        watched = []
+        for session in lives:
+            view = self.plots.live_feed.latest(session.path)
+            watched.append((os.path.basename(session.path.rstrip(os.sep)) or session.path, len(session.shots),
+                            view.revision if view is not None else 0))
+        line = app_log.memory_line(
+            self.process.memory_info().rss, usage.datasets, usage.plots, usage.budget,
+            (sum(count for count, _ in counts), sum(size for _, size in counts)),
+            len(self.panel_right_bottom_script_selector.instances()), watched)
+        logging.info(line)
+        return line
+
+    def _activity_plots(self) -> dict[str, str]:
+        return {instance.instance_id: (instance.dock_widget.windowTitle() if instance.dock_widget is not None
+                                       else instance.name)
+                for instance in self.panel_right_bottom_script_selector.instances()}
+
+    def _activity_show_tab(self, explorer: FolderExplorer, path: str) -> None:
+        """Activity's Show in tab: the tab, and the folder in it (as Folder details' All I/O row)."""
+        index = self.tab_widget.indexOf(explorer)
+        if index < 0:
+            return
+        self.tab_widget.setCurrentIndex(index)
+        if path:
+            explorer.reveal(path)
+        self.raise_()
+        self.activateWindow()
+
+    def _activity_plot(self, plot: str) -> Any:
+        return next((instance for instance in self.panel_right_bottom_script_selector.instances()
+                     if instance.instance_id == plot), None)
+
+    def _activity_show_plot(self, plot: str) -> bool:
+        """Activity's Show in tab for a plot: as Debug › Show Plot Tab."""
+        instance = self._activity_plot(plot)
+        if instance is None or instance.dock_widget is None:
+            return False
+        self.plots.panel_right_top_plot_settings.show_plot(instance.dock_widget, raise_dock=True)
+        self.raise_()
+        self.activateWindow()
+        return True
+
+    def _activity_run_plot(self, plot: str) -> bool:
+        """Activity's Retry for a failed plot run: the plot's Run."""
+        instance = self._activity_plot(plot)
+        if instance is None:
+            return False
+        instance.run()
+        return True
+
+    def _activity_open_log(self) -> None:
+        """Activity's Open log: this session's log file, in the system's viewer (HeLab doesn't read it)."""
+        path = os.path.join(app_log.log_folder(app_folder()), app_log.LOG_NAME.format(pid=os.getpid()))
+        file_manager.show(path if os.path.exists(path) else os.path.dirname(path))
 
     def show_memory_usage_window(self) -> None:
         self.memory_usage_window = MemoryUsageWindow()
@@ -1314,6 +1691,7 @@ class HelabMainWindow(QMainWindow):
         self.folder_details = FolderDetailsPanel()
         self.folder_details.revealRequested.connect(self.reveal_load)
         self.folder_details.reviewRootRequested.connect(self.review_root)
+        self.folder_details.folderInfoRequested.connect(self.folder_info_in_current_tab)
         get_io_service().request_note = self._request_note
         self.folder_details.setVisible(True)
         self.left_splitter.addWidget(self.folder_details)
@@ -1744,6 +2122,26 @@ class HelabMainWindow(QMainWindow):
         current = self.tab_widget.currentWidget()
         return current if isinstance(current, FolderExplorer) else None
 
+    def _live_quick(self) -> Callable[[IORequest], bool]:
+        """The status bar leaves out Live's own quick work (its checks, saves and auto-convert's passes) while
+        Live is on: it comes and goes with each check, and the tab's Live phrase stands for it (LR-9). Work
+        that runs ``activity.LIVE_CHILD_SECONDS`` or more, or is paused, is counted, as the Activity window
+        shows it (LR-7)."""
+        owners = {owner for _, explorer in self._explorers() if explorer.live is not None
+                  for owner in (explorer.live_owner, explorer.live_save_owner)}
+        if not owners:
+            return lambda request: False
+        service = get_io_service()
+        now = time.monotonic()
+
+        def quiet(request: IORequest) -> bool:
+            if request.paused or not owners & set(service.owners_of(request)):
+                return False
+            since = request.retired_at if request.retired_at is not None else request.started
+            return not since or now - since < activity.LIVE_CHILD_SECONDS
+
+        return quiet
+
     def _explorers(self) -> list[tuple[int, FolderExplorer]]:
         return [(index, widget) for index in range(self.tab_widget.count())
                 if isinstance(widget := self.tab_widget.widget(index), FolderExplorer)]
@@ -1857,9 +2255,13 @@ class HelabMainWindow(QMainWindow):
             current_folder_explorer.reviewMismatchRequested.connect(
                 lambda path: self.missing_shots.show_list(activate=True, select=path))
             current_folder_explorer.reviewRootRequested.connect(self.review_root)
+            current_folder_explorer.folderInfoRequested.connect(
+                lambda path, fe=current_folder_explorer: self.show_folder_info(path, fe))
+            current_folder_explorer.selectionPathChanged.connect(self.update_folder_info_action)
             current_folder_explorer.loadStateChanged.connect(self._update_folder_details)
             current_folder_explorer.loadStateChanged.connect(self._update_cancel_loading_action)
             current_folder_explorer.liveChanged.connect(self._update_live_action)
+            current_folder_explorer.liveChanged.connect(self._folder_info_live_changed)
             current_folder_explorer.liveChanged.connect(lambda fe=current_folder_explorer: self.plots.follow_live(fe))
             current_folder_explorer.dataLoaded.connect(lambda _, fe=current_folder_explorer: self.plots.follow_live(fe))
             current_folder_explorer.dataLoaded.connect(
@@ -2099,6 +2501,9 @@ class HelabMainWindow(QMainWindow):
         for timer in self.findChildren(QTimer):
             timer.stop()
         self.tab_widget.closeEvent(None)
+        self.activity_window.close()
+        self.folder_info_window.close()
+        activity.remove_log_lines()
         get_io_service().shutdown()
         if a0 is not None:
             a0.accept()
@@ -2131,6 +2536,7 @@ class HelabMainWindow(QMainWindow):
         QTimer.singleShot(0, self.close)
 
     def handle_exit(self, signum: int, frame: Optional[types.FrameType]) -> None:
-        # self.closeEvent(None)
+        # A Python signal handler runs between any two bytecodes of the GUI thread, IOService's ``_tick`` too: the
+        # close waits for the event loop (GT-14).
         logging.info("handle_exit: called")
-        self.close()
+        QTimer.singleShot(0, self.close)

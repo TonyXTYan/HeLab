@@ -70,9 +70,21 @@ SCRIPT_FOLDERS_SETTING = "script_folders"
 SCRIPT_AUTO_RELOAD_SETTING = "script_auto_reload"
 # The main window's folder and settings panels' widths, the plots taking the rest (Q33.2).
 MAIN_SPLIT_SETTING = "main_window_split"
+# The Activity window's size (Q62.1; helab/views/ActivityWindow.py).
+ACTIVITY_SIZE_SETTING = "activity_window_size"
+# The Folder info window's size (Q64.7; helab/views/FolderInfoWindow.py).
+FOLDER_INFO_SIZE_SETTING = "folder_info_window_size"
 # Caching v2's store (Q28.3): developers only, off until stage 2 and Tony's go; no Settings control.
 STORE_V4_SETTING = "store_v4"
 CACHE_POLICY_SETTING = "cache_policy"
+# App updates (roadmaps/app-updates.md; helab/updates/settings.py): Settings › General's rows, and what the
+# check keeps (never shown as a control).
+UPDATES_CHECK_AT_START_SETTING = "updates_check_at_start"
+UPDATES_REPOSITORY_SETTING = "updates_repository"
+UPDATES_MODE_SETTING = "updates_mode"
+UPDATES_PRERELEASES_SETTING = "updates_prereleases"
+UPDATES_SKIPPED_SETTING = "updates_skipped"
+UPDATES_LAST_CHECK_SETTING = "updates_last_check"
 
 def default_disk_budget(platform: str | None = None) -> int:
     """8 GB on macOS and Linux, 8 GiB on Windows (Q22.7, Q26.1): disk units follow the OS
@@ -150,9 +162,9 @@ SETTINGS: tuple[Setting, ...] = (
             "Which TXY tabs and Live load (Settings → TXY converter, Q18.2): helab-priority (HeLab's of the "
             "conversion profile where they exist, External's, the MATLAB converter's, for the rest), "
             "matlab-priority, helab-only or matlab-only; or a priority list (Q53.2): entries joined by '>', each "
-            "External, Conversion (the conversion profile) or a profile's tag, e.g. m23v1>m19v1>External (a list "
-            "that is one of the four is saved as it); anything else reads as helab-priority. A plot may choose "
-            "another in its settings."),
+            "External, Conversion (the conversion profile, HeLab Default in the list) or a profile's tag, e.g. "
+            "m23v1>m19v1>External (a list that is one of the four is saved as it); anything else reads as "
+            "helab-priority. A plot may choose another in its settings."),
     Setting(CONVERT_LOW_HITS_SETTING, int, 100,
             "Live auto-convert: a converted shot with fewer hits than this raises a system notification, once "
             "per shot (the Auto-convert menu); 0: never."),
@@ -175,6 +187,12 @@ SETTINGS: tuple[Setting, ...] = (
             "The main window's folder panel and plot settings panel widths in logical pixels, \"<folders>,<settings>\", "
             "saved as HeLab quits; the plots take the rest of the window. Folders 80 to 4000, settings 250 to 4000; "
             "otherwise the default (Q33.2)."),
+    Setting(ACTIVITY_SIZE_SETTING, str, "1080,440",
+            "The Activity window's size in logical pixels, \"<width>,<height>\", saved when it closes; at most the "
+            "screen's, at least 400 by 200; otherwise the default (Q62.1)."),
+    Setting(FOLDER_INFO_SIZE_SETTING, str, "620,560",
+            "The Folder info window's size in logical pixels, \"<width>,<height>\", saved when it closes, without its "
+            "detail pane; at most the screen's, at least 420 by 240; otherwise the default (Q64.7)."),
     Setting(STORE_V4_SETTING, bool, True,
             "The disk cache's store: store-v4 (caching v2), on from v0.0.8 (Q47.4). Off is a hidden fallback to "
             "store-v3 kept for one release (V~2): set by hand only, never shown in Settings. Read once when "
@@ -183,6 +201,22 @@ SETTINGS: tuple[Setting, ...] = (
             "Caching v2 (store-v4 only): what new saves write unless a folder chooses otherwise (Q45.1): "
             "raw+used (raw pulses and every TXY a load uses, the default), raw (raw pulses; TXY converted on "
             "load), txy (TXY only, no raw pulses)."),
+    Setting(UPDATES_CHECK_AT_START_SETTING, bool, True,
+            "Check for a newer HeLab at start, at most once a day (Settings › General); off, only Help › Check "
+            "for Updates… checks."),
+    Setting(UPDATES_REPOSITORY_SETTING, str, "",
+            "The GitHub repository updates come from: HeBECANU/HeLab or TonyXTYan/HeLab; empty (or anything "
+            "else): the default, the repository of the branch's upstream remote when it is one of them, else "
+            "HeBECANU/HeLab."),
+    Setting(UPDATES_MODE_SETTING, str, "",
+            "What a source checkout updates to (Q65.3): branch (fast-forward only, to commits whose CI passed on "
+            "all three OSes) or releases (tag to tag); empty: branch when on one, releases when detached. A "
+            "compiled HeLab always checks releases."),
+    Setting(UPDATES_PRERELEASES_SETTING, bool, False, "Include pre-releases in the update check."),
+    Setting(UPDATES_SKIPPED_SETTING, str, "",
+            "The version (releases) or commit (branch) Skip this version stored: not offered at start."),
+    Setting(UPDATES_LAST_CHECK_SETTING, str, "",
+            "When the last update check succeeded (ISO 8601, UTC): the startup check waits a day after it."),
 )
 
 # Keys under a prefix: Settings → Lab parameters saves only the lab constants the user set,

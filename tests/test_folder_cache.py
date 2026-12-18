@@ -8,7 +8,7 @@ import os
 import subprocess
 import time
 import sys
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -89,11 +89,13 @@ def loaded_event(events: list[dict[str, Any]]) -> dict[str, Any]:
 
 def status_window(explorer: FolderExplorer | None, parent: QWidget) -> Any:
     """The main window's status-bar widgets, without a full main window and its startup jobs."""
+    tabs: Any = lambda: [] if explorer is None else [(0, explorer)]
     return SimpleNamespace(
         _closing=False, _status_notice=None, _update_live_action=lambda: None, _update_cancel_loading_action=lambda: None,
         tab_widget=SimpleNamespace(currentWidget=lambda: explorer, set_tab_switching_enable=lambda: None),
         status_bar_message_left=ElidedLabel("", parent), status_bar_spinner=QLabel(parent),
-        status_bar_spinner_angle=0, status_bar_progress=QProgressBar(parent), _spinner_pixmap=QPixmap)
+        status_bar_spinner_angle=0, status_bar_progress=QProgressBar(parent), _spinner_pixmap=QPixmap,
+        _explorers=tabs, _live_quick=lambda: HelabMainWindow._live_quick(cast(Any, SimpleNamespace(_explorers=tabs))))
 
 
 def explorer_for_test(qtbot: QtBot, path: str) -> FolderExplorer:
@@ -381,7 +383,7 @@ def test_queue_tooltip_covers_scans_loads_and_navigation_across_tabs_when_idle(
     expected = (f"Queued folders (next first):\nLoad data: {data}\nBrowse folder: {browse}"
                 f"\nCheck folder status: {bulk}")
     assert status.status_bar_message_left.text() == "3 queued"
-    assert status.status_bar_message_left.toolTip() == f"3 operations queued\n\n{expected}"
+    assert status.status_bar_message_left.toolTip() == f"3 operations queued\n\n{expected}\n\nClick for Activity"
     assert first.loading_tooltip == expected
     assert expected in first.folder_summary_label.toolTip()
     # The pending list is global and deduplicated despite multiple subscribers.
@@ -433,7 +435,7 @@ def test_queue_explains_waiting_for_timed_out_operation_to_stop(
     HelabMainWindow.update_status_bar_left(window)
     # The held retry waits for the stopping helper; it is not counted as queued.
     assert global_label.text() == "1 stopping (42 s)"
-    assert global_label.toolTip() == f"Waiting for timed-out folder listing to stop (42 s)\n\n{tooltip}"
+    assert global_label.toolTip() == f"Waiting for timed-out folder listing to stop (42 s)\n\n{tooltip}\n\nClick for Activity"
     assert window.status_bar_progress.isHidden()
     service.messages.put((old, {"kind": "exit"}))
     service._tick()
