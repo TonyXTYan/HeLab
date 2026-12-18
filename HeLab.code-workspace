@@ -1,7 +1,12 @@
 {
 	"folders": [
 		{
+			"name": "HeLab (lab config and memory)",
 			"path": "."
+		},
+		{
+			"name": "HeLabCore (the app)",
+			"path": "../HeLabCore"
 		}
 	],
 	"settings": {}

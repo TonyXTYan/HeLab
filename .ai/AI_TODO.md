@@ -169,14 +169,6 @@ From the backend floors' and the bench's handoffs (`sessions/2026-10-29-claude-t
   `helab_since`, `listed_mtime`, `seen_names`, `identity_root`), so Live tests elsewhere exercise
   what the helper runs (`test_live_convert.py` already does).
 
-## Caching after the converter (block 19)
-
-Tony's go came on 2026-10-31 (Q28.1), on the Caching v2 floor.
-
-- [x] **A19.2 Clear converted TXY vs a running conversion** (audit K4; done in `ce8eae7` and S0-1's fix,
-  Caching v2 stage 0, landed `ad86bd3`): `clear_converted` takes a fence a conversion checks before each
-  write, or the docs say a running conversion may write after it.
-
 ## Quick Fixes 6 (block 20)
 
 - **A20.1 Correct the slow-first hook's comment** (`tests/conftest.py` ~205-209, and the floor's notes):
@@ -274,17 +266,6 @@ was done on the floor.
 - **A36.4** (Ibis R3-2) `tests/test_main_split.py` would accept a settings panel collapsed to zero width;
   check `0 < right` too.
 
-## Live tests on the test data (block 37)
-
-From the Assistant's Live tests on HeLab's test data (`tests/test_live_testdata.py`, 2026-10-31).
-
-- [x] **A37.1** (done in `a37deb1`, `2c88b65`, `fd43431`, Converter UX, landed `ed7bcf9`: `raw.ReadStop`, `shot_converted.read_stop`, the Live line, Folder details and `helab convert` name it; the raw layer's `Facts.stop_line`) (Q37.1; v0.0.8, Tony 2026-10-31) Say when a raw file's reading stops early: the parser (`helab/convert/raw.py`, both
-  `fastio.parse_strict` and `_parse_textscan`) reports the line where an unreadable token ended it, the
-  conversion keeps MATLAB's TXY byte for byte and adds the stop to its event (a `shot_converted` field, or
-  a warning kind in `helab/io_ops/events.py`), and the Live line, Folder details and `helab convert` name
-  it ("read stopped at line N"). `test_damaged_files_during_live_are_said_once_and_the_run_goes_on` then
-  checks the flag.
-
 ## Quick Fixes 7 (block 38)
 
 From Quick Fixes 7's [handoff](sessions/2026-10-31-claude-quick-fixes-7/handoff.md) (Rivet on Ground, Codex's
@@ -297,64 +278,6 @@ review of PR #10, six rounds).
   "damaged" while it stays unconvertible, even when a later profile fails it for another reason; on a new
   summary it could keep only names whose current message starts with `DAMAGED_TEXT`.
 
-## The release check and Tony's answers (block 39)
-
-- [x] **A39.1 Check release archives on PR builds** (done in `c201c01`, Quick Fixes 8; `release_draft
-  --check` on every 3.13 build, passed on all three in its CI runs) (CI; Ground or a floor): `main`'s
-  release job is the only place `release_draft --validate-only` runs, so 0.0.7a1's linked macOS build
-  stamp showed only after the
-  merge (run 41110274554; [known issues](../roadmaps/known-issues.md#fixed)). Run the archive check (the
-  stamps, without the tag and the draft) on each PR's three builds against its build commit, so a
-  packaging change that breaks it fails the PR.
-
-- [x] **A39.2 Live takes HeLab's TXY for a shot held from MATLAB's** (done in `10a9c3c`, `f945f69`, IO
-  Fixes, landed `471966b`) (Q38.2, Tony 2026-10-31; the I/O area):
-  under HeLab priority, a HeLab TXY converted during Live replaces the shot held from MATLAB's TXY,
-  read again as a changed shot (as a HeLab-held shot converted again is), instead of waiting for the
-  folder's next load (`fefe6ab`).
-
-- [x] **A39.3 One running HeLab per computer** (done in `0335768`, `f128623`, Quick Fixes 8; what only
-  served several at once is listed in its [handoff](sessions/2026-10-31-claude-quick-fixes-8/handoff.md),
-  not removed: A43.2, Q43.4) (Q39.1, Tony 2026-10-31): a second HeLab (source or build)
-  started while one runs says so and stops before opening anything; the lock in the app folder, so an
-  override (agents, tests) has its own. Then drop what only served several at once where the area
-  review names it (`.ai/sessions/2026-10-31-claude-area-review/cache.md`).
-
-- [x] **A39.4 Folder details: TXY left out and TXY per converter** (done in `915aff5`, Quick Fixes 8) (Q38.3, Tony 2026-10-31): the load line says
-  "N left out (TXY source)" for shots the folder's TXY source leaves out (a `load_counts` key and
-  `FolderExplorer.load_count_details`, `924109a`), keeping "removed" for files really gone; and a line with
-  the folder's TXY counts by kind, from the listing's names only (memory, no I/O): MATLAB's
-  `d_txy_forc` and each HeLab tag's `d_txy_helab_<tag>_` (e.g. "TXY: 120 MATLAB · 118 p19v1"; detail in
-  the tooltip).
-
-- [x] **A39.5 TXY and shares** (done in `186b7b0`, `7648e27`, `a36bc95`, `7a60998`, review fixes `bc73f0c`, Converter UX, landed `ed7bcf9`, with Q38.1's build; `cache_location.share_of`, `helab/views/explorer_convert.py`) (Q39.2, Tony 2026-10-31; the converter and I/O areas): writing TXY beside the
-  raw files on a share (`helab/utils/cache_location.py` and the data roots' share detection) warns once
-  per folder that conversion belongs on the machine that owns the data, the user confirming: the folder's
-  beside setting, `helab convert --output beside`, and Live's auto-convert. A share folder with no TXY of
-  any kind offers in Folder details to convert into HeLab's cache (recommended) or temp folder, says the
-  converter should run on the acquisition PC, and keeps "Convert beside on the share…" behind the warning.
-
-## I/O fixes (block 40)
-
-From the IO Fixes floor's [handoff](sessions/2026-10-31-claude-io-fixes/handoff.md) (Conduit; landed `471966b`).
-
-- [x] **A40.1 A helper still starting when HeLab quits** (done in `b34683e`, Quick Fixes 9, as a guard test: quitting cancels every request first, and `_run` already kills a cancelled one after `Popen`; no code change) (no `process` yet in `IOService._run`) is stopped
-  only by `_run`'s daemon thread, so it may run until its first stdout write fails. Low risk. Fix: `_run`
-  checks `self.closed` right after `Popen` and kills.
-- [x] **A40.2 An unreadable new HeLab TXY in `live_check`** (done in `4e86094`, caching v2 stage 3, landed `d4f28f3`: the held data is kept and the file goes back as `live_failed`): a switched or HeLab-held shot whose new HeLab TXY
-  turns out unreadable drops the held data and keeps the shot known-unreadable (as for a HeLab-held shot
-  converted again). Unlikely (temporary name and rename); keeping the held data until a readable TXY is
-  read would be safer (Probe agrees: a fresh load would take the same file). It joined caching v2's stage 2
-  (design addendum §7) but wasn't built there; built in stage 3.
-- [x] **A40.3 A signature-only change rewrites the whole dataset** (done in store-v4, caching v2 stage 2: `confirm_view`, `b691d26`, used by loads from `7d185eb`; it writes only the view's signature and TXY record, `txy.folders` included; store-v3 unchanged) (io-5; the cache area, best with caching
-  v2's store work): every cached shot is unpacked and packed again, though no TXY is read.
-  `CacheStore.confirm_dataset(..., signature=None)` merging a given signature into `info` (JSON, no schema
-  change), and a confirm branch in `loading.load` for a cache whole but for the signature, would need
-  neither the dataset nor a rewrite.
-- [x] **A40.4 Cancel all loads and scans' tip** (done in `0f54c5e`, Quick Fixes 9) (Q40.1): set `MissingShotsWindow.CANCEL_TIP` to "Cancel every
-  load and scan, running, paused or queued. Browsing, cached data, saves and Live go on; loads already
-  saving their cached data finish."
-
 ## Plot identity (block 41)
 
 From the Plot Identity floor's [handoff](sessions/2026-10-31-claude-plot-identity/handoff.md) (Prism; landed
@@ -365,94 +288,12 @@ From the Plot Identity floor's [handoff](sessions/2026-10-31-claude-plot-identit
   (coverage and origins). Not needed now: open until Release or the TXY row needs it (Quick Fixes 9
   found no defect, 2026-11-02).
 
-## Caching v2 (block 42)
-
-From the Caching v2 floor's [handoff](sessions/2026-10-31-claude-caching-v2/handoff.md) (Vault; stage 0 and
-checkpoint 2 landed `ad86bd3`). The floor's own remaining steps (5–7, and what step 5 owes) are in its
-handoff and the [plan](../roadmaps/caching-v2.md#stages-each-needs-tonys-go).
-
-- [x] **A42.1 store-v3's saved results under Keep** (done in `08895bc`, stage 2: copied into store-v4 as `result_find` returns them, within the budget, never over a newer one): copy a v3 result into v4 when it is used (the addendum
-  said "by the next save of that folder's results"), or decide read-through is enough while v3 is kept
-  (built: read-through only).
-- [x] **A42.2 `trim` in Make room's order** (done in `b691d26`, with S2-1's fix `6b0f998` and the question from its plan `102c027`, stage 2: one planner, only copies only when named): a lowered budget in store-v4 removes datasets only; give it Make
-  room's order (datasets, raw layers seen, only copies named).
-
-## Quick Fixes 8 (block 43)
-
-From Quick Fixes 8's [handoff](sessions/2026-10-31-claude-quick-fixes-8/handoff.md) (Rivet on Ground).
-
-- [x] **A43.1 Toolbar icons in every test window** (done in `e784834`, Quick Fixes 9): without `IconsInitUtil.initialise_icons()` the side
-  toolbars show their text, so a `HelabMainWindow`'s widths depend on which tests ran earlier on the xdist
-  worker (the cause of `test_main_split`'s Windows failures). A conftest autouse fixture would remove it
-  everywhere; it must take pytest-qt's `qapp` (icons before a `QApplication` abort the worker, `1f86ca2`).
-- [x] **A43.2 "Another HeLab may have changed them"** (done in `e3faeb3`, Quick Fixes 9) before `read_presets()` (`PresetsInspector.py:207`,
-  `views/plots/presets.py:267`, `:613`): with one app per computer (Q39.1) and `helab convert` writing no
-  presets, keep the cheap re-reads and drop that reason from the comments.
-- [x] **A43.3 Reset all settings while Work Offline is on** (done in `c9e64e6`) (Q43.1, Tony 2026-10-31; app-1; numbered at block
-  44's docs pass): only while Work Offline is on, the Reset confirmation asks whether to keep Work Offline
-  (the default button, as the cache folder's location is kept) or go online now. Rivet's, on Ground
-  (Quick Fixes 8; in progress at numbering).
-- [x] **A43.4 The cache move's refusal while a converter runs** (done in `4940a81`) (Q43.4, Tony 2026-10-31): `cache_locks.lock_for_move`'s
-  "Another HeLab is running (N windows)." becomes "A HeLab converter (helab convert) is running (N). Stop it
-  before moving the cache." (only `helab convert` can hold it now, Q39.1). Rivet's, on Ground (Quick Fixes 8).
-- [x] **A43.5 The two other "Another HeLab is running" texts** (done in `42855ab`, Quick Fixes 9) (Q43.5, Tony 2026-11-01): `CacheTab.py:605`
-  becomes "A HeLab converter (helab convert) is running. Stop it before clearing the older cache." and
-  `CacheDialogs.py:106` "A HeLab converter (helab convert) is running. Stop it before clearing old stores."
-  (Quick Fixes 9.)
-
 ## Quick Fixes 9 (block 46)
 
-- [x] **A46.1 Process-wide fakes in tests** (done in `6fa8cd9`, Quick Fixes 9: `conftest.this_tests(fake, real)`; fakes acting only on the test's own paths left as they were) (Quick Fixes 9's A~1): sweep the tests that patch `os.stat`,
-  `os.scandir` or `subprocess.Popen` for the whole process and make each fake act only on the test's own
-  thread, the pattern behind both Windows flakes fixed in `3bafef1` and `eccb23c`.
 - **A46.2 A runtime check for a nameless `QApplication`** (Quick Fixes 9's A~6, optional; after the Plotly worker
   deaths, `b0eb914`): a conftest check that fails a test whose worker's `QApplication` was made with an empty
   argument list (`QCoreApplication.arguments()` empty at the first `qapp`), for code `tests/test_qt_application.py`'s
   AST guard can't see. The guard covers the code today.
-
-Done without IDs (2026-11-03): Quick Fixes 9's A~4, `--session-timeout` in CI (`457debc`), and A~5, every test job's
-junit.xml kept (`5324a7f`).
-
-## Caching v2 checkpoint 3 (block 44)
-
-From the Caching v2 floor's [handoff](sessions/2026-10-31-claude-caching-v2/handoff.md) (Vault; checkpoint 3
-landed `c2d0ece`, stage 1 complete, the switch off). A42.1 and A42.2 were done in stage 2 (`1cd586c`).
-
-- [x] **A44.1 `helab cache export` of stage 2's TXY layers** (done in `a70d261`: `--kind txy [--layer]`) (`kind` `txy`): the same CLI, the layer's columns.
-  With stage 2.
-- [x] **A44.2 A Qt-free `helab cache`** (done in `a70d261`: `cache-folder.json` in the app folder, written by the GUI only, CoCo's option (b)): `helab cache export --folder` without `--cache` imports
-  `helab.utils.constants` (QtCore) for `cache_dir()`; a Qt-free reader of the cache-folder setting would
-  make all of `helab cache` Qt-free. Minor: no widgets and no GUI start either way.
-
-## Caching v2 stage 2 (block 47)
-
-From the Caching v2 floor's [handoff](sessions/2026-10-31-claude-caching-v2/handoff.md) ("Step 7", Vault;
-stage 2 landed `1cd586c`, the switch off). The typing and accessible-names timeouts it proposed (A~10) were
-done by Quick Fixes 9 (`e8a28a1`, `5f52068`).
-
-- [x] **A47.1 Conversion from the raw layer for user profiles** (done in `912f928`, stage 3a, landed `d4f28f3`: `with_txy` sends the conversion profile whole, `profile_def`; a plot's own pick of another user profile still reads its text) (A~7): a load converts a HeLab shot from the raw
-  layer (the loading order's second step, `6f57918`) only for built-in profiles, since the helper has no user
-  profile library; other profiles read their text. Send the profile (or the library) with the request.
-- [x] **A47.2 `FolderCache` learns a folder's choices with its listing** (done in `28d2112`, landed `1d91897`; A47-1's fix `65f98d0`: a root's change of identity drops its folders' choices) (A~8; Q47.2): `folder_choices` beside
-  `folder_prefs` in `io_ops/metadata.py`, so Live and the first load follow a folder's own TXY source at once,
-  not the global one until a load tells it. Before the switch goes on (Q47.2, Tony 2026-11-02): stage 3, the
-  Caching v2 floor.
-- [x] **A47.3 The GUI watchdog left running by quit tests** (done in `36b2224`, Quick Fixes 9: `_watch` ends once its QObject is deleted; `tests/test_gui_watchdog.py`) (A~9; known-issues): `HelabMainWindow.closeEvent`
-  returns early, without stopping its `GUIWatchdog`, when a close waits for saves (`QuitSaveDialog`) or a quit
-  dialog is open. Finish or cancel the dialog in `tests/test_quit_confirms.py` and
-  `tests/test_txy_last_used_quit.py`, or stop the watchdog when the window is destroyed.
-- [x] **A47.4 Purge by age per kind, plus everything** (done in `5cbf1d4`, landed `1d91897`: `purge_cached(cutoff, kinds)`, the helper's `purge` `what`, Settings › Cache's rows and "Everything not used…") (Q47.1, Tony 2026-11-02; the Caching v2 floor, Vault):
-  Settings › Cache's store-v4 purge by age split per kind (datasets, TXY layers and their views, raw layers),
-  each with its estimate and question, plus one "purge everything by age" button; only copies never go unless
-  the question names them. Until then the purge takes all three and keeps only copies (S3-1).
-- [x] **A47.5 Save a plot's TXY source and profile** (done in `63817b5`, review fixes `a18e4c9`, Live Scripts, landed `971f4af`: `TxyChoice` in records and script presets, the TXY row's Keep box) (Q14.2 = Q23.4, Tony 2026-11-02; the Live Scripts floor):
-  with presets, arrangements and reopened plots (a format change in `analysis/presets.py`; today a reopened
-  plot starts "As the folder's tab"), plus a plot-settings toggle that turns the saving off, for tweaking and
-  exploring.
-- [x] **A47.6 Convert from the raw layer with the app's backend** (done in `9e8c576`, landed `1d91897`: `with_txy` adds Settings' `backend`; `txy_cache.backend_for`, numpy when it can't run here or for numba) (block 47's docs pass; the Caching v2 floor,
-  Vault): `txy_cache.py:215` calls `reconstruct(raw_layer.decode(layer), profile)` without a backend, so it
-  runs `reconstruct.DEFAULT_BACKEND`, `reference` (readable, not fast), not `pipeline.APP_BACKEND` (numpy) or
-  Settings' `convert_backend`. Pass the app's choice; the output is byte-identical by contract.
 
 ## Converter UX (block 48)
 
@@ -493,21 +334,6 @@ landed `971f4af`). A47.5 is done.
   `_pending_deliberate` in `_stop_waiting` when nothing is pending, so a removed folder's waiting deliberate
   reload doesn't make the next auto-reload clear a marker. Both harmless today.
 
-## Caching v2 A47 checkpoint and stage 3 (block 50)
-
-From the Caching v2 floor's [handoff](sessions/2026-10-31-claude-caching-v2/handoff.md) ("Stages 3 and 4",
-Vault; Assay's [A47 review](sessions/2026-10-31-claude-caching-v2/review-a47.md) and
-[stage 3 review](sessions/2026-10-31-claude-caching-v2/review-s3.md); landed `1d91897` and `d4f28f3`, the switch
-off). Done: A40.2, A47.1, A47.2, A47.4, A47.6 (above); A47-1 fixed on the floor. No new item; Tony's answers are
-Q50.3–Q50.18, the open ones Q50.1 and Q50.2.
-
-## Caching v2 stage 4 and the switch-on (block 51)
-
-From the Caching v2 floor's [handoff](sessions/2026-10-31-claude-caching-v2/handoff.md) ("Stage 4" on, Vault;
-Assay's [review](sessions/2026-10-31-claude-caching-v2/review-s4.md); landed `8071c04` and `9f92daf`, the switch
-off). No new item: stage 4, the switch-on run's fixes and Q50.1's option (a) are done; Q51.1 (a) decided by Tony (2026-11-03); the
-switch-on (V-2, V-3, V-5) waits on `agent/v4-switch-on` for the v0.0.8 PR.
-
 ## Live Scripts' follow-ups (block 52)
 
 From the follow-up sessions on the Live Scripts floor (Lumen; Prismo's reviews): the reload-wait race (the Live
@@ -536,22 +362,6 @@ Scripts [handoff](sessions/2026-11-02-claude-live-scripts/handoff.md), landed `f
   that reaches them stubs them; or, broader, a conftest guard on `QMessageBox.exec` / `QDialog.exec` that fails
   unless a test allows it.
 
-## Documentation (block 54; Q54.1, Tony 2026-11-03, before the v0.0.8 PR)
-
-- [x] **A54.1 Docstrings for the script-facing API.** (done in `4c47227`, review fixes `9631294`, `results.py` in `aafcb9d`, Docs floor, landed `b0e3aac`) Every public name in `helab/scripts/base.py`,
-  `helab/analysis/dataset_view.py` (the `DatasetView` class itself, `name`, `short`, `key`, `shot_numbers`,
-  `event_count`, `ViewIdentity`, `Provenance`), `parameters.py`, `selection.py` and the fit helpers scripts use
-  gets a docstring, with Google-style `Args:`/`Returns:` where they add something the types don't. A check keeps
-  it: ruff's pydocstyle rules (`D1`) on those modules only, in CI. Counts on 2026-11-03: `base.py` 35/37,
-  `DatasetView`'s module 21/30; all of `helab/` 60 % of public functions. These docstrings feed PyCharm's Quick
-  Documentation and the manual's API reference (A54.2).
-- [x] **A54.2 The user manual's frame.** (done in `9507d02`, `3462828`, `662a287`, review fixes `d0128ae`, `17239e0`, `ee6df99`, `ec9defd`, Docs floor, landed `b0e3aac`; the deploy on a published release only, DM-1 (a)) MkDocs with the Material theme in `docs/` (beside `hlb-format.md`),
-  Diátaxis sections (getting started, how-to, reference, explanations), an API reference for script writers built
-  by mkdocstrings from A54.1's docstrings, a CI job that builds it with warnings as errors, and Help › User
-  manual. First pages: install and first folder, `.helab-root`, Live, converting TXY, writing a script, the cache,
-  `helab convert` / `helab cache`, the settings. Written for users from `.ai/architecture/` and the memory
-  notes; names no person or lab machine. Published on GitHub Pages per release (Q54.2), bundled in the app as an offline copy (Q54.3); the deploy workflow publishes from whichever repo it runs in, so `HeBECANU/HeLab` gets its own site; Help opens the site of the repo the build came from, else the bundled copy (Q54.4).
-
 ## TXY priority lists (block 55)
 
 From the TXY Priority floor's [handoff](sessions/2026-11-03-claude-txy-priority/handoff.md) (design
@@ -577,20 +387,21 @@ From the Docs floor's [handoff](sessions/2026-11-03-claude-docs-manual/handoff.m
 fixed on the floor; landed `b0e3aac`). Each runs on a floor or Ground; the manual's pages are public text, naming no
 person, lab machine or internal ID.
 
-- [x] **A56.1 `results.py`'s docstrings and its API page** (done in `aafcb9d`, Docs floor, landed `b0e3aac`).
 - **A56.2 `dataset_view.py`'s module docstring, public-safe**: it names Q6.6, plots-1 and plots-3, and
   `root_key`'s docstring names a person and a review finding. Then `docs/reference/api/dataset-view.md` may render
   the module instead of naming its classes one by one.
 - **A56.3 `docs/.ai-generated/`**: three old planning files in the public `docs/` folder (MkDocs skips dot-folders,
-  so the site doesn't show them). Move them to `.ai/sessions/` or delete them.
-- **A56.4 The built-in profiles' notes** shown in Settings › TXY converter carry internal IDs ("stage 3", "Q6.11"):
-  make them user-facing text.
-- **A56.5 Stale docs found while writing the manual**: `data-roots.md`, `cache-store.md` and `live.md` were
+  so the site doesn't show them). Move them to `.ai/sessions/` or delete them. **Stays** (Tony, 2026-11-04, Quick
+  Fixes 10's brief: leave `docs/.ai-generated/` where it is).
+- [x] **A56.4 The built-in profiles' notes** (done in `0dc4f90`, the five texts approved by Tony 2026-11-04; the
+  profiles list's TXY tags in aligned columns, which he asked for then, in `6722408`; Quick Fixes 10, landed
+  `20dd672`) shown in Settings › TXY converter carry internal IDs ("stage 3", "Q6.11"): make them user-facing text.
+- **A56.5 Stale docs found while writing the manual** (on hold until Tony has tried v0.0.8; Tony, 2026-11-04): `data-roots.md`, `cache-store.md` and `live.md` were
   corrected in the landing's docs pass; left: the comment above `STORE_V4_SETTING` in
   `helab/utils/settings_defaults.py` still says "off until stage 2", while its row is on from v0.0.8.
 - **A56.6 Grow `ruff.toml`'s scope** to the rest of what scripts import (`follow.py`, `backends.py`'s panes,
   `stats.py`), each with an API page.
-- **A56.7 `helab --help` starts the GUI**: `helab/main.py` handles `--version`, `convert` and `cache` before the
+- [x] **A56.7 `helab --help` starts the GUI** (done in `5a4d863`, Quick Fixes 10, landed `20dd672`): `helab/main.py` handles `--version`, `convert` and `cache` before the
   GUI, but not `--help`/`-h`. Print a short usage (the app, `--version`, `--geometry`, `convert`, `cache`, each
   with `--help`) and exit 0, before anything starts.
 - **A56.8 The manual's "Which TXY HeLab reads" section** (now a short note): the ordered TXY list (Settings › TXY
@@ -634,12 +445,192 @@ Q56.1 (b)'s shim are done.
 
   Also: Zensical doesn't warn about pages missing from `nav`. The check is the floor's
   [zensical.md](sessions/2026-11-03-claude-followups/zensical.md).
-- **A58.2 Folder details' conversion and a read stopped early**: `explorer_convert.ExplorerConverter` neither names
+- [x] **A58.2 Folder details' conversion and a read stopped early** (done in `6b22d8d`, Quick Fixes 10, landed
+  `20dd672`; the Convert row's amber is A60.1): `explorer_convert.ExplorerConverter` neither names
   a read stopped early nor notifies; Live's auto-convert does both (Q48.1, Q48.2). Route its `shot_converted`
   through the same stop handling.
 - **A58.3 The try-import's cost**: the probe adds about 0.2–1 s per script folder at start and on each reload (two
   at once, `PROBES_AT_ONCE`). If a lab PC's cold frozen start makes it slow, reuse one probe process per round for
   several folders (a protocol change).
+
+## The v0.0.8a1 release (block 59)
+
+From CoCo's check of the v0.0.8a1 release (2026-11-04, Tony in Chat: "ok ya add to todo since i had to manually tag
+v0.0.8a1 and v0.0.6a1 just now"). For v0.0.9, before its PR.
+
+- [x] **A59.1 Release notes that link their tags** (done in `ca0bd61`, review fix `be2f0e5`, the previous published
+  full release as the compare base, Tony's rule of 2026-11-04, in `9e06bcb`; Quick Fixes 10, landed `20dd672`)
+  (`dev-cicd.yml`'s release job, `helab/release_draft.py`). CI's
+  draft (`v0.0.8a1`, run 41746737106) had a fixed template. Tony had to link the tags by hand. Make the draft's notes:
+  1. name and link their tag;
+  2. compare against the previous release tag, a "Full Changelog: <previous>...<tag>" link. The previous tag is the
+     newest earlier `v*` tag in the commit's history: v0.0.7a1 has none, its release job having failed (run
+     41110274554). Pass it as GitHub's `previous_tag_name`;
+  3. add GitHub's generated notes (`generate_release_notes`, or `POST /releases/generate-notes` once and merged
+     into the body with the manifest marker kept);
+  4. fix "Workflow Run": `github.event.repository.url` is the API URL (`api.github.com/repos/…`). Use
+     `${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}`.
+
+  Keep the recovery path (`release_draft` resuming an existing draft) and its tests working. Draft bodies are
+  rewritten only while they are drafts, never after publishing.
+- [x] **A59.2 GitHub's pre-release flag vs the manual's "stable".** (done (b) in `bfa2b78`, the rule in
+  `release-and-ci.md`; Quick Fixes 10, landed `20dd672`) CI made the v0.0.8a1 draft a pre-release
+  (`RELEASE_PRERELEASE: true`). Tony published it as a full release on purpose, so GitHub's "Latest" is v0.0.8a1;
+  as a pre-release, "Latest" would fall back to v0.0.3b. The manual's site goes by the version number
+  (`site_versions.py`, PEP 440), so its front page still says "No stable release yet". Asked in Chat (2026-11-04):
+  (a) tick "Set as a pre-release" again; (b) keep the release and reword the no-stable front page; (c) the site
+  follows GitHub's flag. **Tony chose (b)** (2026-11-04: "b"). To do:
+  1. keep v0.0.8a1 a full release (GitHub's "Latest"); the site still goes by the version number;
+  2. reword the no-stable front page (`docs/publish/no-stable.html`, the template `site_versions.py` sets as the
+     default) to name the newest pre-release as the latest download, e.g. "Latest: 0.0.8a1 (alpha)", linking to
+     `pre-release/`;
+  3. record the rule in `release-and-ci.md`'s publishing step (a pre-release version may be published as a full
+     GitHub release; the site's `latest` stays the newest stable version, and until there is one the front page
+     names the newest pre-release).
+
+## Quick Fixes 10 (block 60)
+
+From Quick Fixes 10's [handoff](sessions/2026-11-04-claude-quick-fixes-10/handoff.md) (Rivet; A59.1, A59.2 (b),
+A56.7, A58.2 and A56.4 done; landed `20dd672`, CI 41770471113).
+
+- [ ] **A60.1 Folder details' Convert row amber for a read stopped early** (Quick Fixes 10's A~1;
+  `helab/views/FolderDetailsPanel.py`). Live's Auto-convert row turns amber when it names a read stopped early
+  (`READ_STOPPED`); the Convert ("offer") row, which names them since A58.2 (`6b22d8d`), doesn't. A two-line change
+  beside the `convert` row's style, with a test.
+- [ ] **A60.2 Pin `packaging` in the release jobs** (Quick Fixes 10's A~2; `.github/workflows/dev-cicd.yml`).
+  get-version and, since A59.1, the release job run `pip install packaging` unpinned; `requirements.lock` has
+  `packaging==26.3`. Pin it to the lock's version (or install it from the lock), keeping `--check`'s builds as they
+  are.
+
+## UI audit (block 61)
+
+- [ ] **A61.1 Elide the plot's "Data source" line** (the UI audit's leftover, `49a02f1`;
+  `.ai/sessions/2026-11-04-claude-ui-audit/README.md`). In an 1100 px window the plot's "Data source: …" line, a plain
+  QLabel, is cut off. Elide it in the middle with the whole text in its tooltip, as the Cache tab's path now is. Mind
+  `test_main_split`'s 250 px panel check, which has no slack on the preset row.
+
+## Activity window (block 63)
+
+- [ ] **A63.1 A cancelled shared job's history entry keeps its tabs** (the Activity Window floor's A~1;
+  `helab/utils/folder_cache.py`, `io_service.py`). FolderCache forgets a job before cancelling its helper, so the
+  cancellation's history entry names the producer's owner, not its tabs, and History offers no Show in tab or Retry
+  for it. Pass the subscribers to IOService before cancelling (e.g. `owners_of` reading a just-forgotten job).
+- [ ] **A63.2 Refresh the Activity window on each tab's own signals** (the floor's A~2; optional,
+  `helab/views/ActivityWindow.py`). Live's and conversions' state changes show within the 1 s tick; connect each
+  tab's `liveChanged` and `loadStateChanged` too if that delay shows in use.
+
+## Basic plots v2 (block 66)
+
+- [ ] **A66.1 Bin the 2D histograms with `np.bincount`** (the floor's A~1; `helab/analysis/histogram2d.py`): about 17×
+  faster than `histogram2d` with the same counts, NumPy only; the last bin's right-edge rule must match. The DLD port's
+  Density images could follow on its own floor.
+- [ ] **A66.2 Transfer fractions' Y axis in PyQtGraph** (A~2; v2 only): it reads "(x0.001)" with ticks up to 600; set
+  the axis's units or turn off its SI prefix scaling.
+- [ ] **A66.3 The Presets row at the panel's 250 px minimum** (A~3): "Preset:" is cut and touching (left by the
+  2026-11-04 audit) and the TXY row's "HeLab converts with …" elides early; a one-line layout pass.
+- [ ] **A66.4 A warning that isn't last takes the parts after it into its tooltip** (Lens's BP-11, Info;
+  `helab/views/plots/instance.py:91`): a non-listed warning inside `describe_run`/`describe_result` text that isn't
+  the last part shows the following parts in its tooltip line ("⚠ X · bins auto"); the count is right and HeLab's own
+  scripts put warnings last, so only a user script shows it.
+
+## Folder info (block 67)
+
+- [ ] **A67.1 Activity's name for the Folder info read** (A~1): give it a label ("Folder info read") and leave successful
+  ones out of History (`activity.NOT_KEPT_WHEN_OK`: Live's saves make one each while the window is open).
+- [ ] **A67.2 Raw pulses after a Live save** (A~2): `raw_fill` runs after a save, so the window's raw pulses lag one save;
+  read again on `raw_fill_done` of the watched folder too (bounded by `Reads`).
+- [ ] **A67.3 A read-only store open for `folder_info`** (A~3): the admin opener makes the store folder when it isn't
+  there; open read only (as `helab cache --folder` does) so the window never creates a store (`stores._cache_store`).
+- [ ] **A67.4 Time `folder_contents` on the largest real folder** (A~4, with M67.1): it parses every TXY layer's
+  entries; move the shot range into SQL if it's slow.
+- [ ] **A67.5 A per-folder fence for HeLab's converted TXY** (A~5, Tally's FI-6): a per-folder Clear sets the index's one
+  fence token, so another folder's conversion into the same base waits for its next check with a wrong "cleared"
+  message; a `folder_fences` table (additive within schema 1) read by `fence_of(root, folder)` beside the base's
+  (`helab/convert/provenance.py`, `helab/io_ops/convert.py`).
+- [ ] **A67.6 Read again after Hide HeLab** (Tally's FI-11, Info, optional): a hide that isn't a minimise (Cmd+H) unhooks
+  the window, so it misses Live's saves and doesn't read on reshow ("As of" stays honest); read once on a reshow after a
+  spontaneous hide.
+
+## App updates (block 68)
+
+- [ ] **A68.1 The frozen self-update** (A~2; Q65.1 (b)'s later part): `updater` has no frozen path and the update
+  window shows Download only; needs the signing / attestation decision in `roadmaps/app-updates.md`'s Open decisions.
+- [ ] **A68.2 CI marks for every commit in the update window** (A~3): the commit list shows CI only for the (at most
+  5) commits looked at; the rest show none.
+
+## Bug review of f844c0f..0de469b (block 72; [handoff](sessions/2026-11-10-claude-review-0de469b/handoff.md))
+
+- [ ] **A72.1 More memory estimates** (A~1): only the XY, XT, YT histograms declare
+  `DatasetAnalysis.estimated_bytes`; other plots with large set grids (the DLD port's density images,
+  Correlations, Plane projections) could too.
+- [ ] **A72.2 The 2D histograms in the RAM budget before drawing** (A~2): their arrays count toward the budget only
+  once drawn (`RamBudget`, plots' buffers); the warning is the only check before.
+- [ ] **A72.3 Plotly's copies in the estimate** (A~3, Probe's Info): the estimate assumes PyQtGraph's colouring;
+  Plotly base64-encodes `z` and `customdata` and QtWebEngine holds its own copy, several GB more at 20,000²; would
+  need the library passed to `estimated_bytes` (Drawing › Library isn't an analysis value).
+- [ ] **A72.4 Align `blur_brief`'s and `blur_steps`' default Order** (A~4, Probe's Info; harmless): next time
+  `histograms_2d.py` is touched.
+
+## GUI threads audit (block 73; [handoff](sessions/2026-11-10-claude-gui-threads-audit/handoff.md))
+
+- [ ] **A73.1 A script folder's code from memory** (A~1, GT-6 (A)): the probe returns each `.py` file's and helper
+  module's bytes (bounded, e.g. 8 MB in all) through a file in its temp folder; during `load_directory` a temporary
+  meta-path finder serves the folder's modules from them (`__file__` the real path; linecache gets the source), so
+  the GUI thread reads nothing of a share at Reload. Data files a script reads at import still come from disk.
+- [ ] **A73.2 Mounts from helpers** (A~2, GT-7 (b)): `share_of`'s mount table (Folder details' refresh, Live's
+  convert tick, the share question) is read on the GUI thread every 10 s on Windows. Proposed: helpers report
+  mounts (`mounts_seen` in `events.py`), `FolderCache` keeps them; after M73.1 shows whether those calls wait.
+  Evidence (block 74, A~1): in 3 of the lab log's GUI stalls of 2026-11-11 the GUI thread was in
+  `cache_paths._windows_unc`, from `_convert_tick` → `explorer_convert.share_to_confirm` (beside on).
+- [ ] **A73.3 `RamBudget.check` in O(plots × shots)** (A~3, GT-11): each plot's buffers taken once per check, with
+  holder counts.
+- [ ] **A73.4 Fewer derives and activity updates** (A~4, GT-12): coalesce `activityChanged` with `one_activity()`
+  or a dirty flag; running tallies on parents instead of `_derive` over all children per child event; cache
+  `txy_sources.empty_helab_shots`/`origins_of` per dataset (11 ms per 100 ms at 100,000 shots); refresh
+  only the shown tab's summary. (`low_hits_threshold()` from memory: done in block 74, `871afff`.)
+- [ ] **A73.5 Profiles, trace and cache-move clean-ups off the GUI thread** (A~5, GT-13): keep the profile library
+  in memory; `delete_io_traces` into `trace_check`'s helper; the cache move's `undo_rename` and
+  `cache_move.cleanup` into a helper.
+- [ ] **A73.6 `build_info` keeps commit and branch when only `git status` times out** (A~6, GT-15), and logs it
+  (today a timeout quietly turns updates off for the session).
+- [ ] **A73.7 A suite-wide stall report** (A~7, guard 3): the audit's `stall_probe.py` into conftest, reported like
+  RERUNs (over 1 s listed with stacks; fail only over 5 s).
+- [ ] **A73.8 The cache move's heartbeats** (A~8, GT-8, Q73.3): progress from the move helper while it copies and
+  deletes (through `cache_move.recover`/`cleanup`/`_remove_tree`), then a no-progress timeout for the startup
+  recovery.
+- [ ] **A73.9 The GUI-thread lint, wider** (A~9, guard 1): the GUI-side `helab/utils` modules (needs per-function
+  scoping: IOService and the watchdog wait on their own threads), and `open`/`os.stat` with a longer allow-list.
+- [ ] **A73.10 A modal in a delivery, logged in the app** (A~10, GT-1): a warning with its stack when a box opens
+  inside a delivery; today only the suite catches it.
+
+## Live stall (block 74; [handoff](sessions/2026-11-12-claude-live-stall/handoff.md))
+
+- [ ] **A74.1 Coalesce `_update_folder_details`** (A~2): `HelabMainWindow._update_folder_details` runs on most
+  Live events (each `_update_activity` and `loadStateChanged`), re-rendering Folder details and every plot's
+  source line; once per event-loop turn (a 0 ms single-shot) would cut the GUI work per drain (65 of the lab
+  log's 217 stalls showed only the event loop).
+- [ ] **A74.2 Answers and `done` in different drains** (A~3): F2 covered loads' answers (`ANSWERS`); audit the
+  other `has_request` callers (results, admin, icons; Live's conversion ends on `done`, scans replay at `done`)
+  for a request joined after its answer.
+- [ ] **A74.3 Build info once per app run** (A~4, with A73.6): every process importing `helab.utils.constants`
+  (each helper and test worker) runs `get_build_info()`'s four git calls, up to 2 s each. Cache it per app run
+  and pass it to helpers (as `settle_seconds` is), or read it lazily where shown (About, the log's header); may
+  also explain the lab log's "Commit: unknown".
+- [ ] **A74.4 `events.py` docstrings for `read_failed`**: `ShotWaitingEvent`'s "couldn't be read now
+  (`read_failed`)" gains "; unconvertible once unchanged and unreadable for 20 s"; `ShotUnconvertibleEvent`'s
+  reasons gain `read_failed` (unchanged and unreadable for `DAMAGED_SECONDS`, by its mtime and since first seen).
+
+## Review fixes at 09ca79b (block 75; [handoff](sessions/2026-11-17-claude-review-09ca79b-fixes/handoff.md))
+
+- [ ] **A75.1 Laserlock's auto-lock after a plain sweep** (A~1): `_sweep` with `lock_thz` engages without checking a
+  new reading at the target, as N3's hold did; the same fix as the hold of 0 would do.
+- [ ] **A75.2 The cloud environment's venv** (A~2): it installs `requirements.txt`, not `requirements.lock` (PyQt6
+  6.12.1 for 6.11.0, mypy 2.4.1 for 2.4.0), and then `mypy helab` reports 165 errors. Its setup script should
+  install the lock. The PyQt6 6.12.1 ViewBox failure is in known-issues.
+- [ ] **A75.3 `test_a_killed_helpers_workers_exit`: count a zombie as exited** (A~3; `psutil.STATUS_ZOMBIE`), the
+  second symptom in its known-issues entry. Not reproduced yet, so a fix would be unchecked.
+- [ ] **A75.4 Laserlock: "Max step / update" becomes "Max step / write"** (Q75.3, decided): the label in
+  `side_projects/laserlock/laserlock/gui.py` (and the README's wording if it names it).
 
 ## Not AI work (stays in MANUAL_TODO)
 
