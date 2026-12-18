@@ -26,4 +26,4 @@ See `.ai/coding-workspace.md` for what belongs here vs `.ai/sessions/`.
 
 ## TODO
 
-Open work and planned features: [roadmap overview](../../roadmaps/_readme.md); bugs and flaky tests: [known issues](../../roadmaps/known-issues.md).
+Open work and planned features: [roadmap overview](https://github.com/TonyXTYan/HeLabCore/blob/main/roadmaps/_readme.md); bugs and flaky tests: [known issues](https://github.com/TonyXTYan/HeLabCore/blob/main/roadmaps/known-issues.md) (both in HeLabCore since the split).

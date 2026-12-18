@@ -1,0 +1,31 @@
+# The lab pack's only CI: one quick Ubuntu job (no app install; the app's CI runs in HeLabCore).
+# Kept small on purpose: this repo is meant to go private, where Actions minutes are paid.
+name: Validate lab pack
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          lfs: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Check the pin, JSON files and links
+        run: python tools/validate_pack.py --online
